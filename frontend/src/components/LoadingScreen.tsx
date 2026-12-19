@@ -1,24 +1,23 @@
-import React from 'react'
-import { Box, CircularProgress, Typography } from '@mui/material'
+import { Box, LinearProgress } from "@mui/material";
+import Logo, { SharedOxygen } from "./Logo";
 
-const LoadingScreen: React.FC = () => {
+export default function LoadingScreen() {
   return (
     <Box
       sx={{
-        display: 'flex',
-        flexDirection: 'column',
-        alignItems: 'center',
-        justifyContent: 'center',
-        height: '100vh',
-        bgcolor: 'background.default',
+        minHeight: "100dvh",
+        display: "grid",
+        placeContent: "center",
+        justifyItems: "center",
+        gap: 3,
       }}
     >
-      <CircularProgress size={60} thickness={4} />
-      <Typography variant="h6" sx={{ mt: 3, color: 'text.secondary' }}>
-        Loading inDoc...
-      </Typography>
+      <Logo size="large" />
+      <LinearProgress
+        aria-label="Loading inDoc"
+        sx={{ width: 180, height: 3, borderRadius: 1 }}
+      />
+      <SharedOxygen compact />
     </Box>
-  )
+  );
 }
-
-export default LoadingScreen

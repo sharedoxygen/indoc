@@ -1,6 +1,6 @@
 /**
  * Quick Smoke Test for inDoc
- * 
+ *
  * A faster test that validates critical paths only.
  * Run this for quick validation before full E2E suite.
  */
@@ -10,42 +10,33 @@ import { test, expect } from './fixtures';
 test.describe('inDoc Smoke Test - Critical Paths', () => {
   test.setTimeout(60000); // 1 minute
 
-  test('Critical Features Smoke Test', async ({ 
-    page, 
-    loginPage, 
-    dashboardPage,
-    documentsPage,
-    chatPage,
-  }) => {
-    console.log('🔥 Running inDoc Smoke Test\n');
+  test('Critical Features Smoke Test', async ({ page, loginPage }) => {
+    await page.goto('/');
+    await expect(page).toHaveURL(/\/(login|dashboard)/);
+    await loginPage.goto();
+    await loginPage.expectToBeVisible();
+    await expect(page).toHaveTitle(/inDoc by Shared Oxygen/);
+    const brand = page.getByRole('link', { name: 'Shared Oxygen' });
+    await expect(brand).toBeVisible();
+    await expect.poll(() => brand.locator('img').evaluate(
+      img => img instanceof HTMLImageElement && img.naturalWidth > 0,
+    )).toBe(true);
+    await expect(page.getByRole('main').getByText('inDoc', { exact: true })).toBeVisible();
 
-    // Test 1: Homepage loads
-    await test.step('Homepage loads', async () => {
-      await page.goto('/');
-      // Wait a bit for React app to initialize and redirect
-      await page.waitForTimeout(2000);
-      await expect(page).toHaveURL(/\/(login|dashboard)/, { timeout: 10000 });
-      console.log('✅ Homepage loads');
-    });
+    await page.getByRole('button', { name: 'Show password' }).click();
+    await expect(loginPage.passwordInput).toHaveAttribute('type', 'text');
+    await page.getByRole('button', { name: 'Hide password' }).click();
+    await expect(loginPage.passwordInput).toHaveAttribute('type', 'password');
 
-    // Test 2: Login page accessible
-    await test.step('Login page accessible', async () => {
-      await loginPage.goto();
-      await loginPage.expectToBeVisible();
-      console.log('✅ Login page accessible');
-    });
-
-    // Test 3: Register page accessible
-    await test.step('Register page accessible', async () => {
-      await page.goto('/register');
-      await expect(page.getByRole('heading', { name: /register/i })).toBeVisible();
-      console.log('✅ Register page accessible');
-    });
-
-    // If you have a test account, you can add login and navigation tests
-    // For now, just verify the pages load correctly
-
-    console.log('\n✅ Smoke Test Passed - Critical paths working');
+    await page.setViewportSize({ width: 320, height: 640 });
+    await page.getByRole('button', { name: 'Switch to dark mode' }).click();
+    await expect(brand).toBeVisible();
+    await expect(loginPage.loginButton).toBeInViewport();
+    await loginPage.registerLink.click();
+    await expect(page.getByRole('heading', { name: 'Create account' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Switch to light mode' })).toBeVisible();
+    await expect(page.getByRole('combobox', { name: 'Role' })).toHaveValue('Viewer');
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   });
 
   test('API Health Check', async ({ apiHelper }) => {
@@ -56,4 +47,3 @@ test.describe('inDoc Smoke Test - Critical Paths', () => {
     });
   });
 });
-

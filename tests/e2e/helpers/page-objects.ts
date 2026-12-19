@@ -1,6 +1,6 @@
 /**
  * Page Object Models for inDoc E2E Tests
- * 
+ *
  * These classes provide a clean interface to interact with different pages
  * in the inDoc application.
  */
@@ -17,7 +17,7 @@ export class LoginPage {
   constructor(page: Page) {
     this.page = page;
     this.emailInput = page.getByLabel(/email|username/i);
-    this.passwordInput = page.getByLabel(/password/i);
+    this.passwordInput = page.getByLabel('Password', { exact: true });
     this.loginButton = page.getByRole('button', { name: /login|sign in/i });
     this.registerLink = page.getByRole('link', { name: /register|sign up/i });
   }
@@ -48,8 +48,9 @@ export class DashboardPage {
     this.page = page;
     this.heading = page.getByRole('heading', { name: /dashboard/i });
     this.uploadButton = page.getByRole('button', { name: /upload/i });
-    this.documentsLink = page.getByRole('link', { name: /documents/i });
-    this.chatLink = page.getByRole('link', { name: /chat/i });
+    const main = page.getByRole('main');
+    this.documentsLink = main.getByRole('link', { name: 'Documents', exact: true });
+    this.chatLink = main.getByRole('link', { name: 'Research Desk' });
   }
 
   async goto() {
@@ -137,15 +138,15 @@ export class UploadPage {
 
   async uploadFile(filePath: string, title?: string, description?: string) {
     await this.fileInput.setInputFiles(filePath);
-    
+
     if (title) {
       await this.titleInput.fill(title);
     }
-    
+
     if (description) {
       await this.descriptionInput.fill(description);
     }
-    
+
     await this.uploadButton.click();
   }
 }
@@ -303,9 +304,7 @@ export class Navigation {
   }
 
   async navigateTo(pageName: string) {
-    const link = this.page.getByRole('link', { name: new RegExp(pageName, 'i') });
+    const link = this.page.getByRole('navigation').getByRole('link', { name: new RegExp(pageName, 'i') });
     await link.click();
   }
 }
-
-

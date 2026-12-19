@@ -1,31 +1,43 @@
-<svg viewBox="0 0 32 32" xmlns="http://www.w3.org/2000/svg">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <title>inDoc</title>
   <defs>
-    <linearGradient id="docGradient" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#1976d2" />
-      <stop offset="100%" stop-color="#0d47a1" />
+    <path id="page" d="M56 6Q64 1.6 72 6L120 32.5Q129 37.5 120 42.5L72 69Q64 73.4 56 69L8 42.5Q-1 37.5 8 32.5Z"/>
+    <path id="edge" d="M3.5 37.5V45Q3.5 48 8 50.5L56 77Q64 81.4 72 77L120 50.5Q124.5 48 124.5 45V37.5L64 64Z"/>
+    <linearGradient id="glass" x1=".15" y1=".1" x2=".74" y2=".88">
+      <stop stop-color="#89f1ff"/><stop offset=".22" stop-color="#44bcff"/>
+      <stop offset=".61" stop-color="#2680ff"/><stop offset="1" stop-color="#1c4af2"/>
     </linearGradient>
-    <linearGradient id="accentGradient" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#ff9800" />
-      <stop offset="100%" stop-color="#ef6c00" />
+    <linearGradient id="rim" x2=".34" y2="1">
+      <stop stop-color="#e3ffff"/><stop offset=".55" stop-color="#79e8ff"/><stop offset="1" stop-color="#5a8aff"/>
     </linearGradient>
+    <linearGradient id="bevel">
+      <stop stop-color="#a3f6ff"/><stop offset=".055" stop-color="#39a6ff"/>
+      <stop offset=".38" stop-color="#1561e7"/><stop offset=".465" stop-color="#2277ff"/>
+      <stop offset=".5" stop-color="#65b5ff"/><stop offset=".55" stop-color="#1340bf"/>
+      <stop offset=".91" stop-color="#122d9c"/><stop offset="1" stop-color="#4779ff"/>
+    </linearGradient>
+    <radialGradient id="shade" cx=".52" cy=".31" r=".72">
+      <stop offset=".35" stop-color="#071570"/><stop offset=".74" stop-color="#1849ef"/>
+      <stop offset=".93" stop-color="#469aff"/><stop offset="1" stop-color="#74e3ff"/>
+    </radialGradient>
+    <radialGradient id="pearl" cx=".32" cy=".18" r=".84">
+      <stop stop-color="white"/><stop offset=".3" stop-color="#8bfff9"/>
+      <stop offset=".78" stop-color="#02cced"/><stop offset="1" stop-color="#0276c3"/>
+    </radialGradient>
+    <g id="layer">
+      <use href="#edge" fill="url(#bevel)" stroke="#306cfb" stroke-width=".55"/>
+      <use href="#page" fill="url(#shade)" stroke="url(#rim)"/>
+    </g>
   </defs>
-  
-  <!-- Background document -->
-  <rect x="4" y="6" width="20" height="24" rx="2" fill="url(#docGradient)" opacity="0.3" />
-  
-  <!-- Middle document -->
-  <rect x="6" y="4" width="20" height="24" rx="2" fill="url(#docGradient)" opacity="0.6" />
-  
-  <!-- Front document -->
-  <rect x="8" y="2" width="20" height="24" rx="2" fill="url(#docGradient)" />
-  
-  <!-- Document lines -->
-  <rect x="11" y="7" width="10" height="1.5" rx="0.75" fill="white" opacity="0.9" />
-  <rect x="11" y="10" width="14" height="1.5" rx="0.75" fill="white" opacity="0.7" />
-  <rect x="11" y="13" width="12" height="1.5" rx="0.75" fill="white" opacity="0.7" />
-  <rect x="11" y="16" width="8" height="1.5" rx="0.75" fill="white" opacity="0.5" />
-  
-  <!-- Accent dot (representing intelligence/AI) -->
-  <circle cx="24" cy="8" r="3" fill="url(#accentGradient)" />
-  <circle cx="24" cy="8" r="1.5" fill="white" />
+  <use href="#layer" y="44"/>
+  <use href="#layer" y="22"/>
+  <use href="#edge" fill="url(#bevel)"/>
+  <use href="#page" fill="url(#glass)" stroke="url(#rim)" stroke-width="1.25"/>
+  <path d="M8 35L56 8.5Q64 4 72 8.5L91 19" stroke="white" stroke-opacity=".38"/>
+  <g transform="matrix(1 .55 -1 .55 64 7)" stroke-linecap="round" stroke-width="6.6">
+    <path d="M12 14H28M12 27H43M12 40H32" stroke="#0a41af" stroke-opacity=".5"/>
+    <path d="M11 13H27M11 26H42M11 39H31" stroke="white"/>
+  </g>
+  <ellipse cx="92.5" cy="40" rx="8.5" ry="5.3" fill="#084bb5" opacity=".6"/>
+  <circle cx="93" cy="35.3" r="7.5" fill="url(#pearl)"/>
 </svg>

@@ -1,5 +1,5 @@
 {
-  "name": "inDoc - Intelligent Document Management",
+  "name": "inDoc by Shared Oxygen",
   "short_name": "inDoc",
   "description": "Modern document management system with AI-powered search and collaboration features",
   "icons": [
@@ -9,7 +9,7 @@
       "sizes": "any"
     }
   ],
-  "theme_color": "#1976d2",
+  "theme_color": "#2563eb",
   "background_color": "#ffffff",
   "display": "standalone",
   "start_url": "/",

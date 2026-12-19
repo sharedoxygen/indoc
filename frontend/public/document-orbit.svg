@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 450" fill="none">
+  <defs>
+    <radialGradient id="aura">
+      <stop stop-color="#2d96ff" stop-opacity=".64"/><stop offset=".58" stop-color="#1265ff" stop-opacity=".24"/>
+      <stop offset="1" stop-color="#1664ff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="orbit" x2=".93" y2=".65">
+      <stop stop-color="#5799ff" stop-opacity=".15"/><stop offset=".42" stop-color="#95daff" stop-opacity=".55"/>
+      <stop offset=".75" stop-color="#6ea9ff" stop-opacity=".2"/><stop offset="1" stop-color="#46d7ff" stop-opacity=".55"/>
+    </linearGradient>
+    <linearGradient id="tile" x2=".26" y2="1">
+      <stop stop-color="#4785d6"/><stop offset=".1" stop-color="#2154a1"/>
+      <stop offset=".75" stop-color="#0e2d64"/><stop offset="1" stop-color="#133f87"/>
+    </linearGradient>
+    <linearGradient id="rim" x2=".5" y2="1">
+      <stop stop-color="#b7f4ff"/><stop offset=".5" stop-color="#78bcff" stop-opacity=".38"/>
+      <stop offset="1" stop-color="#63a9ff"/>
+    </linearGradient>
+    <radialGradient id="spark">
+      <stop stop-color="#b0ffff"/><stop offset=".23" stop-color="#4bceff" stop-opacity=".48"/>
+      <stop offset="1" stop-color="#007bff" stop-opacity="0"/>
+    </radialGradient>
+    <g id="node">
+      <circle r="20" fill="url(#spark)"/><circle r="3" fill="#c6fbff"/>
+    </g>
+    <g id="badge">
+      <rect x="-31" y="-28" width="62" height="62" rx="17" fill="#061c45" stroke="#326acf"/>
+      <rect x="-31" y="-31" width="62" height="62" rx="17" fill="url(#tile)" stroke="url(#rim)" stroke-width="1.4"/>
+    </g>
+  </defs>
+  <ellipse cx="320" cy="229" rx="320" ry="221" fill="url(#aura)"/>
+  <g stroke="url(#orbit)">
+    <ellipse cx="320" cy="228" rx="290" ry="126" transform="rotate(-21 320 228)"/>
+    <ellipse cx="320" cy="228" rx="258" ry="156" transform="rotate(28 320 228)"/>
+    <ellipse cx="320" cy="228" rx="205" ry="203" stroke-dasharray="2 6"/>
+  </g>
+  <g stroke="#bdeaff" stroke-linecap="round" stroke-linejoin="round" stroke-width="3">
+    <g transform="translate(128 98) rotate(-12)">
+      <use href="#badge"/>
+      <circle cx="-3" cy="-3" r="11.5"/><path d="M6 6L16 16"/>
+    </g>
+    <g transform="translate(535 118) rotate(12)">
+      <use href="#badge"/>
+      <path d="M-4-13Q-2-1 10 2Q-2 4-4 17Q-6 4-18 2Q-6-1-4-13Z"/>
+      <path d="M11-17V-7M6-12H16"/>
+    </g>
+    <g transform="translate(493 381) rotate(9) scale(.9)">
+      <use href="#badge"/>
+      <path d="M-11-15H3L12-6V12Q12 15 9 15H-9Q-12 15-12 12V-12Q-12-15-11-15ZM3-15V-6H12M-5 1H5M-5 8H2"/>
+    </g>
+  </g>
+  <use href="#node" x="91" y="352"/><use href="#node" x="555" y="223"/>
+  <use href="#node" x="374" y="32"/><use href="#node" x="208" y="350"/>
+  <g fill="#9cdfff">
+    <circle cx="52" cy="259" r="1.75"/><circle cx="268" cy="56" r="2"/>
+    <circle cx="592" cy="187" r="2.25"/><circle cx="335" cy="430" r="1.7"/>
+    <circle cx="191" cy="271" r="2.4"/><circle cx="527" cy="279" r="2"/>
+  </g>
+</svg>
