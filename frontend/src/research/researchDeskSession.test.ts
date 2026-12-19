@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import {
   acknowledgeBriefNotice,
+  draftQuestion,
+  focusBrief,
   getResearchDeskState,
   hydratePersistedDesk,
   resetResearchDesk,
@@ -9,6 +11,7 @@ import {
   setCorpus,
   setDraftGoal,
   setFollowUpDraft,
+  setFollowUpOpen,
   subscribeResearchDesk,
   testingReset,
   unsealResearchDesk,
@@ -34,6 +37,7 @@ function freshStream(
     activeThought: null,
     planningStep: 0,
     startedAt: null,
+    finishedAt: null,
     ...partial,
   };
 }
@@ -202,6 +206,8 @@ describe("research desk session", () => {
     assert.deepEqual(desk.documentIds, ["doc-1"]);
     assert.equal(desk.scopeMode, "custom");
     assert.equal(desk.stream.status, "completed");
+    assert.ok(desk.stream.startedAt && desk.stream.finishedAt);
+    assert.ok(desk.stream.finishedAt >= desk.stream.startedAt);
     assert.equal(desk.stream.finalAnswer, "The risks are low.");
     assert.equal(desk.priorRuns.length, 1);
     assert.equal(desk.priorRuns[0].goal, "Summarize risks");
@@ -209,6 +215,61 @@ describe("research desk session", () => {
     assert.equal(acknowledgeBriefNotice(desk.pendingBriefNotice!.id), true);
     assert.equal(getResearchDeskState().pendingBriefNotice, null);
     assert.equal(acknowledgeBriefNotice(desk.pendingBriefNotice!.id), false);
+  });
+
+  it("reopens a brief without erasing drafts or starting a repeated question", async () => {
+    let requests = 0;
+    globalThis.fetch = async () => {
+      requests++;
+      return new Response('data: {"type":"final","final_answer":"Brief"}\n\n');
+    };
+    setCorpus(["doc-1"], "custom");
+    setDraftGoal("Compare terms");
+    await runResearch({ goal: "Compare terms" });
+    const [brief] = getResearchDeskState().priorRuns;
+    assert.equal(draftQuestion(getResearchDeskState()), "");
+    setDraftGoal("Compare terms");
+    assert.equal(getResearchDeskState().objectiveState, "editing");
+    assert.equal(focusBrief(brief.id), true);
+    assert.equal(draftQuestion(getResearchDeskState()), "Compare terms");
+    setDraftGoal("Unfinished question");
+    setFollowUpDraft("Follow-up in progress");
+    setFollowUpOpen(true);
+    assert.equal(focusBrief("missing"), false);
+    assert.equal(getResearchDeskState().followUpOpen, true);
+    assert.equal(focusBrief(brief.id), true);
+    const desk = getResearchDeskState();
+    assert.equal(desk.objectiveState, "saved");
+    assert.equal(desk.focusRunId, brief.id);
+    assert.equal(desk.draftGoal, "Unfinished question");
+    assert.equal(desk.followUpOpen, false);
+    assert.equal(desk.followUpDraft, "Follow-up in progress");
+    assert.deepEqual(desk.documentIds, ["doc-1"]);
+    assert.equal(requests, 1);
+    resetResearchDesk();
+    assert.equal(focusBrief(brief.id), false);
+  });
+
+  it("keeps a draft for the same account but not across users or role changes", () => {
+    unsealResearchDesk("1:Admin");
+    setDraftGoal("First question");
+    unsealResearchDesk("1:Admin");
+    assert.equal(getResearchDeskState().draftGoal, "First question");
+    unsealResearchDesk("1:Viewer");
+    assert.equal(getResearchDeskState().draftGoal, "");
+    setDraftGoal("Second question");
+    unsealResearchDesk("2:Viewer");
+    assert.equal(getResearchDeskState().draftGoal, "");
+  });
+
+  it("does not report a dropped stream as completed", async () => {
+    globalThis.fetch = async () => new Response('data: {"type":"start"}\n\n');
+    await runResearch({ goal: "Check scope" });
+    const { stream, priorRuns } = getResearchDeskState();
+    assert.equal(stream.status, "error");
+    assert.equal(stream.stoppedReason, "stream_ended");
+    assert.ok(stream.finishedAt);
+    assert.equal(priorRuns.length, 0);
   });
 
   it("drops the session on logout and ignores late writes until the desk opens again", () => {

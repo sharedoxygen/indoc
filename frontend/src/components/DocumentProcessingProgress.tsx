@@ -1,212 +1,209 @@
-import React, { useMemo } from 'react'
-import { Box, Typography, Chip, Paper, useTheme } from '@mui/material'
+import type { ReactNode } from "react";
 import {
-  CloudUpload as UploadIcon,
-  Storage as PostgresIcon,
-  Search as ElasticsearchIcon,
-  AccountTree as QdrantIcon,
-  CheckCircle as SuccessIcon,
-  Error as ErrorIcon,
-  HourglassEmpty as ProcessingIcon,
-} from '@mui/icons-material'
-import { PrecisionDial, SegmentRing, ArcMeter } from './instruments'
-import type { SegmentStatus } from './instruments'
+  Box,
+  Chip,
+  CircularProgress,
+  Typography,
+  type ChipProps,
+} from "@mui/material";
+
+type ProcessingSteps = Partial<
+  Record<
+    | "virus_scan"
+    | "text_extraction"
+    | "elasticsearch_indexing"
+    | "qdrant_vector_index",
+    "processing" | "completed" | "failed"
+  >
+>;
+
+export interface UploadResult {
+  status:
+    "pending" | "uploading" | "success" | "duplicate" | "skipped" | "error";
+  documentId?: string;
+  documentStatus?: string;
+  scanStatus?: string;
+  steps?: ProcessingSteps;
+  note?: string;
+}
+
+interface Status {
+  label: string;
+  color?: ChipProps["color"];
+  busy?: boolean;
+  hint?: string;
+}
+
+export function documentStatus(status: unknown): Status {
+  switch (status) {
+    case "pending":
+    case "uploaded":
+      return { label: "Queued for processing" };
+    case "processing":
+      return { label: "Processing", busy: true };
+    case "text_extracted":
+      return { label: "Preparing for search", busy: true };
+    case "processed":
+      return { label: "Processed", color: "success" };
+    case "indexed":
+      return { label: "Ready for search", color: "success" };
+    case "stored":
+      return {
+        label: "Saved",
+        hint: "Search by file name or document details.",
+      };
+    case "partially_indexed":
+      return {
+        label: "Limited search",
+        color: "warning",
+        hint: "Some content may not appear in search results.",
+      };
+    case "failed":
+      return {
+        label: "Processing failed",
+        color: "error",
+        hint: "Check that the original file opens. If it does, contact support.",
+      };
+    default:
+      return { label: "Status unavailable" };
+  }
+}
+
+export function scanStatus(status: unknown): Status {
+  switch (status) {
+    case "pending":
+      return { label: "Safety check pending" };
+    case "scanning":
+      return { label: "Checking file safety", busy: true };
+    case "clean":
+      return { label: "No threats found", color: "success" };
+    case "infected":
+      return {
+        label: "Threat detected",
+        color: "error",
+        hint: "Do not open this file. Contact your security team.",
+      };
+    case "skipped":
+      return { label: "Safety check skipped", color: "warning" };
+    case "error":
+      return { label: "Safety check incomplete", color: "warning" };
+    default:
+      return { label: "Safety check unavailable" };
+  }
+}
+
+function uploadStatus(file: UploadResult): Status {
+  switch (file.status) {
+    case "pending":
+      return { label: "Waiting to upload" };
+    case "uploading":
+      return { label: "Uploading", busy: true };
+    case "duplicate":
+      return {
+        label: "Duplicate",
+        color: "warning",
+        hint: "Already in Documents. No new copy was added.",
+      };
+    case "skipped":
+      return {
+        label: "Skipped",
+        color: "warning",
+        hint: "Choose a supported file type.",
+      };
+    case "error":
+      return { label: "Upload issue", color: "error" };
+  }
+
+  const { steps, scanStatus: scan } = file;
+  if (scan === "infected") return scanStatus(scan);
+  if (steps?.virus_scan === "failed") {
+    return {
+      label: "Safety check failed",
+      color: "error",
+      hint: "Review the safety check in Documents before downloading.",
+    };
+  }
+  if (steps?.text_extraction === "failed") return documentStatus("failed");
+  if (
+    steps?.elasticsearch_indexing === "failed" ||
+    steps?.qdrant_vector_index === "failed"
+  ) {
+    return {
+      label: "Search unavailable or limited",
+      color: "warning",
+      hint: "Open the document to check its current status.",
+    };
+  }
+  if (
+    steps?.elasticsearch_indexing === "completed" &&
+    steps.qdrant_vector_index === "completed"
+  ) {
+    return documentStatus("processed");
+  }
+  if (steps?.elasticsearch_indexing || steps?.qdrant_vector_index)
+    return documentStatus("text_extracted");
+  if (steps?.text_extraction === "completed")
+    return documentStatus("processing");
+  if (steps?.text_extraction === "processing")
+    return { label: "Reading document", busy: true };
+  if (steps?.virus_scan === "processing") return scanStatus("scanning");
+  if (file.note) return { label: "Uploaded", color: "warning" };
+  return documentStatus(file.documentStatus);
+}
 
 interface DocumentProcessingProgressProps {
-  filename: string
-  steps: {
-    upload?: { status: string; progress?: number; message?: string }
-    virus_scan?: { status: string; progress?: number; message?: string }
-    text_extraction?: { status: string; progress?: number; message?: string }
-    elasticsearch_indexing?: { status: string; progress?: number; message?: string }
-    qdrant_vector_index?: { status: string; progress?: number; message?: string }
-  }
-  overallProgress: number
+  filename: string;
+  file: UploadResult;
+  children?: ReactNode;
 }
 
-const toSegmentStatus = (status?: string): SegmentStatus => {
-  if (status === 'completed') return 'complete'
-  if (status === 'failed') return 'failed'
-  if (status === 'processing') return 'active'
-  return 'pending'
-}
-
-export const DocumentProcessingProgress: React.FC<DocumentProcessingProgressProps> = ({
+export function DocumentProcessingProgress({
   filename,
-  steps,
-  overallProgress,
-}) => {
-  const theme = useTheme()
-
-  const getStepIcon = (stepName: string, status: string) => {
-    if (status === 'completed') return <SuccessIcon sx={{ fontSize: 22, color: theme.palette.success.main }} />
-    if (status === 'failed') return <ErrorIcon sx={{ fontSize: 22, color: theme.palette.error.main }} />
-    if (status === 'processing')
-      return (
-        <ProcessingIcon
-          sx={{
-            fontSize: 22,
-            color: theme.palette.primary.main,
-            animation: 'spin 2s linear infinite',
-            '@keyframes spin': { '0%': { transform: 'rotate(0deg)' }, '100%': { transform: 'rotate(360deg)' } },
-          }}
-        />
-      )
-
-    const icons: Record<string, React.ReactNode> = {
-      upload: <UploadIcon sx={{ fontSize: 22, color: theme.palette.text.disabled }} />,
-      postgres: <PostgresIcon sx={{ fontSize: 22, color: theme.palette.text.disabled }} />,
-      elasticsearch: <ElasticsearchIcon sx={{ fontSize: 22, color: theme.palette.text.disabled }} />,
-      qdrant: <QdrantIcon sx={{ fontSize: 22, color: theme.palette.text.disabled }} />,
-    }
-    return icons[stepName] || <ProcessingIcon sx={{ fontSize: 22, color: theme.palette.text.disabled }} />
-  }
-
-  const pipelineSteps: { key: string; label: string; stepKey: keyof typeof steps; icon: string }[] = [
-    { key: 'upload', label: 'Upload', stepKey: 'upload', icon: 'upload' },
-    { key: 'postgres', label: 'PostgreSQL', stepKey: 'text_extraction', icon: 'postgres' },
-    { key: 'elasticsearch', label: 'Elasticsearch', stepKey: 'elasticsearch_indexing', icon: 'elasticsearch' },
-    { key: 'qdrant', label: 'Qdrant', stepKey: 'qdrant_vector_index', icon: 'qdrant' },
-  ]
-
-  const segments = useMemo(
-    () =>
-      pipelineSteps.map((s) => ({
-        key: s.key,
-        label: s.label,
-        status: toSegmentStatus(steps[s.stepKey]?.status),
-        value: Math.round(steps[s.stepKey]?.progress ?? 0),
-      })),
-    [steps]
-  )
-
-  const activeStep = pipelineSteps.find((s) => steps[s.stepKey]?.status === 'processing')
-  const activeProgress = activeStep ? Number(steps[activeStep.stepKey]?.progress ?? overallProgress) : overallProgress
-
+  file,
+  children,
+}: DocumentProcessingProgressProps) {
+  const { label, color, busy, hint } = uploadStatus(file);
+  const note = file.note || hint;
   return (
-    <Paper
+    <Box
       sx={{
-        p: 2.5,
-        mb: 2,
-        borderRadius: 3,
-        background: `linear-gradient(135deg, ${theme.palette.background.paper} 0%, ${
-          theme.palette.mode === 'dark' ? 'rgba(25, 118, 210, 0.05)' : 'rgba(25, 118, 210, 0.02)'
-        } 100%)`,
-        border: `2px solid ${overallProgress === 100 ? theme.palette.success.main : theme.palette.primary.main}`,
+        display: "flex",
+        alignItems: "center",
+        gap: 1.5,
+        flexWrap: "wrap",
+        py: 1.5,
+        borderBottom: 1,
+        borderColor: "divider",
       }}
     >
-      <Box sx={{ display: 'flex', gap: 2, alignItems: 'center', flexWrap: 'wrap', mb: 2 }}>
-        <PrecisionDial
-          value={overallProgress}
-          label="Overall"
-          unit="%"
-          precision={0}
-          size={120}
-          status={overallProgress >= 100 ? 'ok' : 'active'}
-          help={{
-            title: 'Overall progress',
-            body: 'End-to-end document pipeline progress for this file (upload → parse → embed → index).',
-            reading: `${Math.round(overallProgress)}%`,
-            details: [
-              { label: 'File', value: filename },
-              {
-                label: 'Active stage',
-                value: activeStep?.label || (overallProgress >= 100 ? 'Complete' : 'Waiting'),
-              },
-            ],
-          }}
-        />
-        <Box sx={{ flex: 1, minWidth: 180 }}>
-          <Typography variant="h6" sx={{ fontWeight: 700, mb: 0.5, color: 'text.primary' }}>
-            {filename}
+      <Box sx={{ flex: "1 1 180px", minWidth: 0, overflowWrap: "anywhere" }}>
+        <Typography variant="body2" sx={{ fontWeight: 600 }}>
+          {filename}
+        </Typography>
+        {note && (
+          <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
+            {note}
           </Typography>
-          <Typography variant="body2" color="text.secondary">
-            {activeStep
-              ? `${activeStep.label}: ${steps[activeStep.stepKey]?.message || 'Processing…'}`
-              : overallProgress >= 100
-                ? 'Pipeline complete'
-                : 'Waiting for pipeline updates'}
-          </Typography>
-          {activeStep && (
-            <Box sx={{ mt: 1, display: 'flex', justifyContent: 'flex-start' }}>
-              <ArcMeter
-                value={activeProgress}
-                label={activeStep.label}
-                unit="%"
-                precision={0}
-                size={90}
-                status="active"
-                help={{
-                  title: `${activeStep.label} stage`,
-                  body: steps[activeStep.stepKey]?.message || `Progress within the ${activeStep.label} pipeline stage.`,
-                  reading: `${Math.round(activeProgress)}%`,
-                }}
-              />
-            </Box>
-          )}
-        </Box>
-        <SegmentRing
-          segments={segments.map((seg) => ({
-            ...seg,
-            help: {
-              title: seg.label,
-              body: `Pipeline stage “${seg.label}” for this document.`,
-              reading: seg.status,
-            },
-          }))}
-          size={150}
-          centerLabel="Stages"
-          centerValue={`${Math.round(overallProgress)}%`}
-          help={{
-            title: 'Pipeline stages',
-            body: 'Chronograph of this document’s processing stages. Center shows overall percent complete.',
-            reading: `${Math.round(overallProgress)}%`,
-          }}
-        />
+        )}
       </Box>
-
-      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
-        {pipelineSteps.map((step) => {
-          const status = steps[step.stepKey]?.status || 'pending'
-          return (
-            <Chip
-              key={step.key}
-              icon={getStepIcon(step.icon, status) as any}
-              label={step.label}
-              size="small"
-              color={
-                status === 'completed' ? 'success' : status === 'failed' ? 'error' : status === 'processing' ? 'primary' : 'default'
-              }
-              variant={status === 'pending' ? 'outlined' : 'filled'}
-              sx={{ fontWeight: 600 }}
-            />
-          )
-        })}
-        {steps.upload?.status === 'completed' &&
-          steps.text_extraction?.status === 'completed' &&
-          steps.elasticsearch_indexing?.status === 'completed' &&
-          steps.qdrant_vector_index?.status === 'completed' && (
-            <Chip label="INDEXED" color="success" sx={{ fontWeight: 700 }} />
-          )}
+      <Box
+        sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}
+      >
+        <Chip
+          size="small"
+          variant="outlined"
+          color={busy ? "primary" : color}
+          icon={
+            busy ? (
+              <CircularProgress size={13} color="inherit" aria-hidden />
+            ) : undefined
+          }
+          label={label}
+        />
+        {children}
       </Box>
-
-      {Object.values(steps).some((s: any) => s?.status === 'failed') && (
-        <Box
-          sx={{
-            mt: 2,
-            p: 2,
-            bgcolor: theme.palette.error.light,
-            borderRadius: 2,
-            border: `1px solid ${theme.palette.error.main}`,
-          }}
-        >
-          <Typography variant="caption" sx={{ fontWeight: 600, color: theme.palette.error.dark }}>
-            Processing failed. Review System Logs or retry upload.
-          </Typography>
-        </Box>
-      )}
-    </Paper>
-  )
+    </Box>
+  );
 }
 
-export default DocumentProcessingProgress
+export default DocumentProcessingProgress;

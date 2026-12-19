@@ -46,11 +46,11 @@ export class DashboardPage {
 
   constructor(page: Page) {
     this.page = page;
-    this.heading = page.getByRole('heading', { name: /dashboard/i });
-    this.uploadButton = page.getByRole('button', { name: /upload/i });
-    const main = page.getByRole('main');
-    this.documentsLink = main.getByRole('link', { name: 'Documents', exact: true });
-    this.chatLink = main.getByRole('link', { name: 'Research Desk' });
+    this.heading = page.getByRole('heading', { name: /What would you like to investigate|Research in progress/i });
+    this.uploadButton = page.getByRole('tab', { name: /Upload & Processing/i });
+    const nav = page.getByRole('navigation', { name: 'Main navigation' });
+    this.documentsLink = nav.getByRole('link', { name: 'Documents', exact: true });
+    this.chatLink = nav.getByRole('link', { name: 'Research Desk' });
   }
 
   async goto() {
@@ -62,6 +62,7 @@ export class DashboardPage {
   }
 
   async navigateToUpload() {
+    await this.navigateToDocuments();
     await this.uploadButton.click();
   }
 

@@ -1,10 +1,9 @@
-import React, { useMemo } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import {
   Alert,
   Box,
   Button,
   Chip,
-  Grid,
   LinearProgress,
   Paper,
   Stack,
@@ -15,216 +14,868 @@ import {
   TableRow,
   Typography,
   useTheme,
-} from '@mui/material'
-import {
-  OpenInNew as OpenInNewIcon,
-  Refresh as RefreshIcon,
-  Circle as CircleIcon,
-} from '@mui/icons-material'
-import { motion } from 'framer-motion'
+} from "@mui/material";
+import { OpenInNew, Refresh } from "@mui/icons-material";
 import {
   Area,
   AreaChart,
+  Bar,
+  BarChart,
   CartesianGrid,
+  LabelList,
+  Legend,
   ResponsiveContainer,
-  Tooltip as RechartsTooltip,
+  Tooltip,
   XAxis,
   YAxis,
-  Legend,
-  BarChart,
-  Bar,
-} from 'recharts'
-import { useGetMonitoringSnapshotQuery } from '../store/api'
-import { PrecisionDial, NeedleGauge, ArcMeter, LiveTicker } from '../components/instruments'
+} from "recharts";
+import { useGetMonitoringSnapshotQuery } from "../store/api";
+import {
+  PrecisionDial,
+  scaleLimit,
+  type InstrumentStatus,
+} from "../components/instruments";
+import {
+  DependencyRows,
+  dependencyHealth,
+  parseDependencyStatus,
+} from "../components/instruments/DependencyStatus";
 
-const POLL_MS = 5000
+const POLL_MS = 5_000;
+const STALE_MS = 3 * POLL_MS;
+const CHART_HEIGHT = 212;
+const panel = { minWidth: 0, p: 2, borderRadius: 2 };
+const pair = {
+  display: "grid",
+  gap: 2,
+  gridTemplateColumns: "minmax(0, 1fr)",
+  "@container (min-width: 760px)": {
+    gridTemplateColumns: "repeat(2, minmax(0, 1fr))",
+  },
+};
+const axisTick = { fontSize: 13 };
+const chartTime = new Intl.DateTimeFormat(undefined, {
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+});
+const formatTime = (seconds: number) =>
+  measured(seconds) ? chartTime.format(seconds * 1000) : "";
+
+interface Gauges {
+  backend_up?: boolean | null;
+  cpu_pct?: number | null;
+  memory_pct?: number | null;
+  memory_used_bytes?: number | null;
+  memory_total_bytes?: number | null;
+  disk_pct?: number | null;
+  disk_used_bytes?: number | null;
+  disk_total_bytes?: number | null;
+  process_rss_bytes?: number | null;
+  request_rate_rps?: number | null;
+  error_rate_rps?: number | null;
+  latency_avg_ms?: number | null;
+  latency_p95_ms?: number | null;
+  success_rate_pct?: number | null;
+  websockets?: number | null;
+  celery_workers_online?: number | null;
+  celery_tasks_running?: number | null;
+}
+
+type Sample = { t: number; v: number | null };
+type Series = Partial<
+  Record<"request_rate" | "error_rate" | "latency_s" | "cpu", Sample[]>
+>;
+type Endpoint = { method: string; endpoint: string; value: number | null };
+interface Snapshot {
+  generated_at?: string;
+  overall?: string;
+  grafana_url?: string;
+  warnings?: string[];
+  gauges?: Gauges;
+  series?: Series;
+  dependencies?: { dependencies?: Record<string, unknown> };
+  status_codes?: { status: string; value: number | null }[];
+  top_endpoints?: Endpoint[];
+}
+
+function measured(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
 
 function formatBytes(bytes?: number | null) {
-  if (bytes == null || !Number.isFinite(bytes) || bytes < 0) return '—'
-  const units = ['B', 'KB', 'MB', 'GB', 'TB']
-  const i = Math.min(Math.floor(Math.log(Math.max(bytes, 1)) / Math.log(1024)), units.length - 1)
-  const v = bytes / 1024 ** i
-  return `${v.toFixed(v >= 10 || i === 0 ? 0 : 1)} ${units[i]}`
+  if (!measured(bytes) || bytes < 0) return "—";
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+  const i = Math.min(
+    Math.floor(Math.log2(Math.max(bytes, 1)) / 10),
+    units.length - 1,
+  );
+  return `${(bytes / 1024 ** i).toFixed(i ? 1 : 0)} ${units[i]}`;
 }
 
-function formatRps(v?: number | null) {
-  if (v == null || !Number.isFinite(v)) return '—'
-  if (v < 0.01) return '0.00'
-  if (v < 1) return v.toFixed(2)
-  if (v < 10) return v.toFixed(1)
-  return v.toFixed(0)
+function formatRate(value?: number | null) {
+  if (!measured(value)) return "—";
+  if (value > 0 && value < 0.01) return "<0.01";
+  return value.toLocaleString(undefined, {
+    maximumFractionDigits: value < 10 ? 2 : 1,
+  });
 }
 
-function formatMs(v?: number | null) {
-  if (v == null || !Number.isFinite(v)) return '—'
-  if (v < 10) return `${v.toFixed(1)} ms`
-  if (v < 1000) return `${Math.round(v)} ms`
-  return `${(v / 1000).toFixed(2)} s`
+function grafanaLink(base: string | undefined, mode: string) {
+  if (!base || !/^https?:\/\//i.test(base)) return;
+  try {
+    const url = new URL(base);
+    if (url.username || url.password) return;
+    url.pathname = `${url.pathname.replace(/\/+$/, "")}/d/indoc-overview/indoc-enterprise-overview`;
+    url.search = new URLSearchParams({ kiosk: "tv", theme: mode }).toString();
+    url.hash = "";
+    return url.href;
+  } catch {
+    return;
+  }
 }
 
-function statusTone(status: string): 'ok' | 'warn' | 'error' {
-  const s = status.toLowerCase()
-  if (s === 'healthy' || s === 'ok' || s === 'up') return 'ok'
-  if (s === 'degraded' || s === 'warn' || s === 'warning') return 'warn'
-  return 'error'
+function loadStatus(
+  value: number | null | undefined,
+  warning: number,
+  critical: number,
+): InstrumentStatus {
+  if (!measured(value)) return "idle";
+  return value >= critical ? "error" : value >= warning ? "warn" : "ok";
 }
 
-function depShort(raw: string) {
-  const head = raw.split(':')[0]?.trim().toLowerCase() || 'unknown'
-  if (head === 'healthy' || head === 'ok') return 'OK'
-  if (head === 'degraded' || head === 'warning') return 'WARN'
-  return 'DOWN'
-}
+function Instruments({ gauges }: { gauges: Gauges }) {
+  const container = useRef<HTMLDivElement>(null);
+  const [compact, setCompact] = useState(false);
+  useEffect(() => {
+    const observer = new ResizeObserver(([entry]) =>
+      setCompact(entry.contentRect.width < 460),
+    );
+    if (container.current) observer.observe(container.current);
+    return () => observer.disconnect();
+  }, []);
 
-function depDetail(raw: string) {
-  const idx = raw.indexOf(':')
-  if (idx < 0) return null
-  return raw.slice(idx + 1).trim() || null
-}
-
-const ChartCard: React.FC<{
-  title: string
-  subtitle?: string
-  children: React.ReactNode
-  height?: number
-}> = ({ title, subtitle, children, height = 260 }) => (
-  <Paper
-    sx={{
-      p: 2,
-      height: '100%',
-      borderRadius: 2.5,
-      border: '1px solid',
-      borderColor: 'divider',
-      display: 'flex',
-      flexDirection: 'column',
-      minHeight: height + 72,
-    }}
-  >
-    <Box sx={{ mb: 1.25 }}>
-      <Typography variant="subtitle1" sx={{ fontWeight: 750, letterSpacing: '-0.01em' }}>
-        {title}
-      </Typography>
-      {subtitle && (
-        <Typography variant="caption" color="text.secondary">
-          {subtitle}
-        </Typography>
-      )}
-    </Box>
-    <Box sx={{ flex: 1, minHeight: height }}>{children}</Box>
-  </Paper>
-)
-
-/**
- * Native live ops console — Prometheus-backed snapshot, not the Grafana welcome page.
- */
-const MonitoringPage: React.FC = () => {
-  const theme = useTheme()
-  const dark = theme.palette.mode === 'dark'
-  const { data, isFetching, isError, error, refetch, fulfilledTimeStamp } = useGetMonitoringSnapshotQuery(
-    undefined,
-    { pollingInterval: POLL_MS, refetchOnFocus: true, refetchOnReconnect: true }
-  )
-
-  const gauges = data?.gauges
-  const deps = data?.dependencies
-  const series = data?.series
-
-  const traffic = useMemo(() => {
-    const req = series?.request_rate || []
-    const err = series?.error_rate || []
-    const byT = new Map<number, { t: number; label: string; rps: number; errors: number }>()
-    req.forEach((p: any) => byT.set(p.t, { t: p.t, label: p.label, rps: p.v || 0, errors: 0 }))
-    err.forEach((p: any) => {
-      const row = byT.get(p.t) || { t: p.t, label: p.label, rps: 0, errors: 0 }
-      row.errors = p.v || 0
-      byT.set(p.t, row)
-    })
-    return Array.from(byT.values()).sort((a, b) => a.t - b.t)
-  }, [series])
-
-  const latency = useMemo(
-    () =>
-      (series?.latency_s || []).map((p: any) => ({
-        label: p.label,
-        ms: (p.v || 0) * 1000,
-      })),
-    [series]
-  )
-
-  const cpuSeries = useMemo(
-    () =>
-      (series?.cpu || []).map((p: any) => ({
-        label: p.label,
-        cpu: p.v || 0,
-      })),
-    [series]
-  )
-
-  const statusBars = useMemo(
-    () =>
-      (data?.status_codes || []).map((r: any) => ({
-        status: String(r.status),
-        count: Number(r.value) || 0,
-      })),
-    [data?.status_codes]
-  )
-
-  const overall = String(data?.overall || 'unknown')
-  const overallTone = statusTone(overall)
-  const lastUpdated = fulfilledTimeStamp
-    ? new Date(fulfilledTimeStamp).toLocaleTimeString()
-    : '—'
-
-  const chartStroke = dark ? '#38bdf8' : '#0284c7'
-  const errStroke = dark ? '#f87171' : '#dc2626'
-  const grid = dark ? 'rgba(148,163,184,0.12)' : 'rgba(15,23,42,0.08)'
-
+  const dial = compact
+    ? { layout: "inline" as const, size: 128 }
+    : { layout: "stack" as const, size: 176 };
+  const group = {
+    display: "grid",
+    alignItems: "start",
+    gap: 1,
+    mt: 1.5,
+    gridTemplateColumns: compact
+      ? "minmax(0, 1fr)"
+      : "repeat(3, minmax(0, 1fr))",
+    ...(compact && { "& > div": { justifyContent: "flex-start", gap: 2 } }),
+  };
+  const {
+    cpu_pct,
+    memory_pct,
+    disk_pct,
+    request_rate_rps,
+    latency_p95_ms,
+    success_rate_pct,
+  } = gauges;
   return (
-    <Box sx={{ pb: 3 }}>
-      <Stack
-        direction={{ xs: 'column', md: 'row' }}
-        alignItems={{ xs: 'stretch', md: 'flex-start' }}
-        justifyContent="space-between"
-        spacing={1.5}
-        sx={{ mb: 2 }}
-      >
-        <Box>
-          <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 0.5 }}>
-            <Typography variant="h4" sx={{ fontWeight: 750, letterSpacing: '-0.02em' }}>
-              Monitoring
-            </Typography>
-            <Chip
-              size="small"
-              icon={<CircleIcon sx={{ fontSize: '10px !important' }} />}
-              label={overallTone === 'ok' ? 'Healthy' : overallTone === 'warn' ? 'Degraded' : 'Attention'}
-              color={overallTone === 'ok' ? 'success' : overallTone === 'warn' ? 'warning' : 'error'}
-              sx={{ fontWeight: 700 }}
-            />
-            <LiveTicker
-              label="Poll"
-              value={`${POLL_MS / 1000}s`}
-              live={!isError}
-              help={{
-                title: 'Live poll',
-                body: 'This console refreshes from /monitoring/snapshot on a fixed interval.',
-                reading: `Every ${POLL_MS / 1000}s · last ${lastUpdated}`,
-              }}
-            />
-          </Stack>
+    <Box
+      ref={container}
+      sx={{
+        display: "grid",
+        gridTemplateColumns: "minmax(0, 1fr)",
+        gap: 2,
+        "@container (min-width: 940px)": {
+          gridTemplateColumns: "repeat(2, minmax(0, 1fr))",
+        },
+      }}
+    >
+      <Paper component="section" aria-labelledby="host-resources" sx={panel}>
+        <Stack
+          direction="row"
+          alignItems="baseline"
+          justifyContent="space-between"
+          gap={1}
+          flexWrap="wrap"
+        >
+          <Typography id="host-resources" component="h2" variant="h5">
+            Host resources
+          </Typography>
           <Typography variant="body2" color="text.secondary">
-            Real-time API, host, worker, and dependency telemetry — updated {lastUpdated}
+            Latest sample
+          </Typography>
+        </Stack>
+        <Box sx={group}>
+          <PrecisionDial
+            {...dial}
+            label="CPU"
+            value={cpu_pct}
+            unit="%"
+            status={loadStatus(cpu_pct, 80, 95)}
+            help={{
+              title: "Host CPU",
+              body: "CPU utilization. Warning at 80%, critical at 95%.",
+            }}
+          />
+          <PrecisionDial
+            {...dial}
+            label="Memory"
+            value={memory_pct}
+            unit="%"
+            status={loadStatus(memory_pct, 80, 90)}
+            help={{
+              title: "Host memory",
+              body: "Memory in use. Warning at 80%, critical at 90%.",
+              details: [
+                { label: "Used", value: formatBytes(gauges.memory_used_bytes) },
+                {
+                  label: "Total",
+                  value: formatBytes(gauges.memory_total_bytes),
+                },
+              ],
+            }}
+          />
+          <PrecisionDial
+            {...dial}
+            label="Disk"
+            value={disk_pct}
+            unit="%"
+            status={loadStatus(disk_pct, 80, 90)}
+            help={{
+              title: "Root volume",
+              body: "Disk space in use. Warning at 80%, critical at 90%.",
+              details: [
+                { label: "Used", value: formatBytes(gauges.disk_used_bytes) },
+                { label: "Total", value: formatBytes(gauges.disk_total_bytes) },
+              ],
+            }}
+          />
+        </Box>
+      </Paper>
+      <Paper component="section" aria-labelledby="api-performance" sx={panel}>
+        <Stack
+          direction="row"
+          alignItems="baseline"
+          justifyContent="space-between"
+          gap={1}
+          flexWrap="wrap"
+        >
+          <Typography id="api-performance" component="h2" variant="h5">
+            API performance
+          </Typography>
+          <Typography variant="body2" color="text.secondary">
+            Last 5 min
+          </Typography>
+        </Stack>
+        <Box sx={group}>
+          <PrecisionDial
+            {...dial}
+            label="Requests / sec"
+            value={request_rate_rps}
+            unit=""
+            status="active"
+            max={scaleLimit(request_rate_rps, 10)}
+            displayValue={formatRate(request_rate_rps)}
+            help={{
+              title: "Requests per second",
+              body: "Average HTTP request rate over 5 minutes, excluding Prometheus scrapes.",
+            }}
+          />
+          <PrecisionDial
+            {...dial}
+            label="p95 latency"
+            value={latency_p95_ms}
+            unit=" ms"
+            precision={measured(latency_p95_ms) && latency_p95_ms < 10 ? 1 : 0}
+            max={scaleLimit(latency_p95_ms, 1000)}
+            status={loadStatus(latency_p95_ms, 500, 2000)}
+            help={{
+              title: "95th percentile",
+              body: "95% of requests completed within this duration. Warning at 500 ms, critical at 2,000 ms.",
+            }}
+          />
+          <PrecisionDial
+            {...dial}
+            label="Success (non-5xx)"
+            value={success_rate_pct}
+            unit="%"
+            status={
+              !measured(success_rate_pct)
+                ? "idle"
+                : success_rate_pct < 95
+                  ? "error"
+                  : success_rate_pct < 99
+                    ? "warn"
+                    : "ok"
+            }
+            help={{
+              title: "Non-5xx responses",
+              body: "Includes 4xx responses. Warning below 99%, critical below 95%.",
+            }}
+          />
+        </Box>
+      </Paper>
+    </Box>
+  );
+}
+
+function OperatingMetrics({
+  gauges,
+  healthy,
+}: {
+  gauges: Gauges;
+  healthy: string;
+}) {
+  const up = gauges.backend_up;
+  const average = gauges.latency_avg_ms;
+  const metrics = [
+    {
+      label: "API target",
+      value: up == null ? "Unknown" : up ? "Up" : "Down",
+      color: up == null ? "text.secondary" : up ? "success.main" : "error.main",
+    },
+    { label: "API RSS", value: formatBytes(gauges.process_rss_bytes) },
+    { label: "WebSockets", value: gauges.websockets },
+    { label: "Healthy checks", value: healthy },
+    { label: "Celery workers", value: gauges.celery_workers_online },
+    { label: "Tasks running", value: gauges.celery_tasks_running },
+    {
+      label: "Avg latency · 5m",
+      value: measured(average)
+        ? `${average.toFixed(average < 10 ? 1 : 0)} ms`
+        : "—",
+    },
+    { label: "5xx / sec · 5m", value: formatRate(gauges.error_rate_rps) },
+  ];
+  return (
+    <Paper
+      component="dl"
+      aria-label="Operating metrics"
+      sx={{
+        display: "grid",
+        m: 0,
+        borderRadius: 2,
+        overflow: "hidden",
+        gap: "1px",
+        bgcolor: "divider",
+        gridTemplateColumns: "repeat(2, minmax(0, 1fr))",
+        "@container (min-width: 480px)": {
+          gridTemplateColumns: "repeat(4, minmax(0, 1fr))",
+        },
+        "@container (min-width: 960px)": {
+          gridTemplateColumns: "repeat(8, minmax(0, 1fr))",
+        },
+      }}
+    >
+      {metrics.map(({ label, value, color }) => (
+        <Box
+          key={label}
+          sx={{ p: 1.5, bgcolor: "background.paper", overflowWrap: "anywhere" }}
+        >
+          <Typography component="dt" variant="body2" color="text.secondary">
+            {label}
+          </Typography>
+          <Typography
+            component="dd"
+            variant="h4"
+            sx={{ m: 0, mt: 0.5, color, fontVariantNumeric: "tabular-nums" }}
+          >
+            {value ?? "—"}
           </Typography>
         </Box>
-        <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
-          <Button size="small" startIcon={<RefreshIcon />} onClick={() => refetch()} disabled={isFetching}>
+      ))}
+    </Paper>
+  );
+}
+
+type TrendKey = "requests" | "errors" | "ms" | "cpu";
+type TrendRow = { t: number } & Partial<Record<TrendKey, number | null>>;
+
+function trendRows(series?: Series) {
+  const byTime = new Map<number, TrendRow>();
+  function add(key: TrendKey, samples?: Sample[], factor = 1) {
+    for (const { t, v } of samples ?? []) {
+      if (!measured(t)) continue;
+      const row: TrendRow = byTime.get(t) ?? { t };
+      row[key] = measured(v) ? v * factor : null;
+      byTime.set(t, row);
+    }
+  }
+  add("requests", series?.request_rate);
+  add("errors", series?.error_rate);
+  add("ms", series?.latency_s, 1000);
+  add("cpu", series?.cpu);
+
+  // Prometheus can omit a whole step (30 s in the 30 min query). Break the line there, too.
+  const rows: TrendRow[] = [];
+  for (const row of [...byTime.values()].sort((a, b) => a.t - b.t)) {
+    const previous = rows[rows.length - 1];
+    if (previous && row.t - previous.t > 30) rows.push({ t: previous.t + 30 });
+    rows.push(row);
+  }
+  return rows;
+}
+
+function ChartCard({
+  title,
+  subtitle,
+  height = CHART_HEIGHT,
+  children,
+}: {
+  title: string;
+  subtitle: string;
+  height?: number;
+  children: ReactElement | null;
+}) {
+  return (
+    <Paper component="section" aria-label={title} sx={panel}>
+      <Typography component="h2" variant="h5">
+        {title}
+      </Typography>
+      <Typography
+        variant="body2"
+        color="text.secondary"
+        sx={{ mt: 0.25, mb: 2 }}
+      >
+        {subtitle}
+      </Typography>
+      {children ? (
+        <ResponsiveContainer width="100%" height={height}>
+          {children}
+        </ResponsiveContainer>
+      ) : (
+        <Box sx={{ height, display: "grid", placeItems: "center" }}>
+          <Typography variant="body2" color="text.secondary">
+            No samples in this window
+          </Typography>
+        </Box>
+      )}
+    </Paper>
+  );
+}
+
+function Charts({ snapshot }: { snapshot: Snapshot }) {
+  const { palette } = useTheme();
+  const rows = useMemo(() => trendRows(snapshot.series), [snapshot.series]);
+  const statusBars = (snapshot.status_codes ?? []).flatMap(
+    ({ status, value }) =>
+      measured(value)
+        ? [
+            {
+              status,
+              count: value,
+              display: Math.round(value).toLocaleString(),
+            },
+          ]
+        : [],
+  );
+  const tooltip = {
+    backgroundColor: palette.background.paper,
+    border: `1px solid ${palette.divider}`,
+    color: palette.text.primary,
+    borderRadius: 8,
+    fontSize: 13,
+  };
+  const axis = {
+    tick: axisTick,
+    stroke: palette.text.secondary,
+    tickLine: false,
+    axisLine: false,
+  };
+
+  function trend(
+    title: string,
+    subtitle: string,
+    lines: { key: TrendKey; name: string; color: string }[],
+  ) {
+    const hasSamples = lines.some(({ key }) =>
+      rows.some((row) => measured(row[key])),
+    );
+    return (
+      <ChartCard title={title} subtitle={`${subtitle} · Last 30 min`}>
+        {hasSamples ? (
+          <AreaChart
+            data={rows}
+            margin={{ top: 6, right: 16, left: 0, bottom: 0 }}
+          >
+            <CartesianGrid stroke={palette.divider} vertical={false} />
+            <XAxis
+              {...axis}
+              type="number"
+              dataKey="t"
+              domain={["dataMin", "dataMax"]}
+              tickFormatter={formatTime}
+              minTickGap={24}
+            />
+            <YAxis
+              {...axis}
+              width={50}
+              domain={lines[0].key === "cpu" ? [0, 100] : [0, "auto"]}
+            />
+            <Tooltip
+              contentStyle={tooltip}
+              labelFormatter={formatTime}
+              formatter={(value) =>
+                measured(value)
+                  ? value.toLocaleString(undefined, {
+                      maximumFractionDigits: 3,
+                    })
+                  : "—"
+              }
+            />
+            {lines.length > 1 && (
+              <Legend iconType="plainline" wrapperStyle={{ fontSize: 13 }} />
+            )}
+            {lines.map(({ key, name, color }) => {
+              const available = rows.some((row) => measured(row[key]));
+              const isolated = rows.some(
+                (row, i) =>
+                  measured(row[key]) &&
+                  !measured(rows[i - 1]?.[key]) &&
+                  !measured(rows[i + 1]?.[key]),
+              );
+              return (
+                <Area
+                  key={key}
+                  dataKey={key}
+                  name={available ? name : `${name} (no samples)`}
+                  stroke={color}
+                  strokeWidth={2}
+                  fill={color}
+                  fillOpacity={0.06}
+                  dot={isolated ? { r: 2 } : false}
+                  connectNulls={false}
+                  isAnimationActive={false}
+                />
+              );
+            })}
+          </AreaChart>
+        ) : null}
+      </ChartCard>
+    );
+  }
+
+  return (
+    <Box sx={pair}>
+      {trend("Request traffic", "Requests and server errors per second", [
+        { key: "requests", name: "Requests/s", color: palette.primary.main },
+        { key: "errors", name: "5xx/s", color: palette.error.main },
+      ])}
+      {trend("Average latency", "Mean request duration in ms", [
+        { key: "ms", name: "Average (ms)", color: palette.info.main },
+      ])}
+      {trend("CPU utilization", "Host CPU usage in %", [
+        { key: "cpu", name: "CPU (%)", color: palette.primary.main },
+      ])}
+      <ChartCard
+        title="Status codes · 1h"
+        subtitle="Requests by HTTP status"
+        height={Math.max(CHART_HEIGHT, statusBars.length * 30 + 36)}
+      >
+        {statusBars.length ? (
+          <BarChart data={statusBars} layout="vertical" margin={{ right: 64 }}>
+            <CartesianGrid stroke={palette.divider} horizontal={false} />
+            <XAxis {...axis} type="number" allowDecimals={false} />
+            <YAxis
+              {...axis}
+              type="category"
+              dataKey="status"
+              width={40}
+              interval={0}
+            />
+            <Tooltip
+              contentStyle={tooltip}
+              cursor={{ fill: palette.action.hover }}
+              formatter={(value) =>
+                measured(value) ? Math.round(value).toLocaleString() : "—"
+              }
+            />
+            <Bar
+              dataKey="count"
+              name="Requests"
+              maxBarSize={24}
+              fill={palette.primary.main}
+              radius={[0, 4, 4, 0]}
+              isAnimationActive={false}
+            >
+              <LabelList
+                dataKey="display"
+                position="right"
+                fill={palette.text.primary}
+                fontSize={13}
+              />
+            </Bar>
+          </BarChart>
+        ) : null}
+      </ChartCard>
+    </Box>
+  );
+}
+
+function TopEndpoints({ endpoints }: { endpoints: Endpoint[] }) {
+  const [showPaths, setShowPaths] = useState(false);
+  return (
+    <Paper component="section" aria-labelledby="top-endpoints" sx={panel}>
+      <Stack
+        direction="row"
+        justifyContent="space-between"
+        alignItems="center"
+        flexWrap="wrap"
+        gap={1}
+        sx={{ mb: 1.5 }}
+      >
+        <Typography id="top-endpoints" component="h2" variant="h5">
+          Top endpoints · 1h
+        </Typography>
+        {endpoints.length > 0 && (
+          <Button
+            aria-expanded={showPaths}
+            onClick={() => setShowPaths(!showPaths)}
+            sx={{ fontSize: 14, p: 0.5 }}
+          >
+            {showPaths ? "Hide paths" : "Show paths"}
+          </Button>
+        )}
+      </Stack>
+      {endpoints.length ? (
+        <Box sx={{ overflowX: "auto" }}>
+          <Table
+            size="small"
+            aria-label="Top endpoints"
+            sx={{
+              "& .MuiTableCell-root": {
+                px: 0.75,
+                py: 1,
+                borderColor: "divider",
+                fontSize: 13,
+              },
+              "& .MuiTableCell-head": {
+                color: "text.secondary",
+                fontWeight: 550,
+              },
+            }}
+          >
+            <TableHead>
+              <TableRow>
+                <TableCell>Rank</TableCell>
+                <TableCell>Method</TableCell>
+                {showPaths && <TableCell>Endpoint</TableCell>}
+                <TableCell align="right">Requests</TableCell>
+              </TableRow>
+            </TableHead>
+            <TableBody>
+              {endpoints.map(({ method, endpoint, value }, index) => (
+                <TableRow key={`${method}-${endpoint}`}>
+                  <TableCell>{index + 1}</TableCell>
+                  <TableCell sx={{ fontWeight: 600 }}>
+                    {method || "—"}
+                  </TableCell>
+                  {showPaths && (
+                    <TableCell
+                      sx={{ fontFamily: "monospace", overflowWrap: "anywhere" }}
+                    >
+                      {endpoint?.split(/[?#]/, 1)[0] || "—"}
+                    </TableCell>
+                  )}
+                  <TableCell
+                    align="right"
+                    sx={{ fontVariantNumeric: "tabular-nums" }}
+                  >
+                    {measured(value) ? Math.round(value).toLocaleString() : "—"}
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </Box>
+      ) : (
+        <Typography variant="body2" color="text.secondary">
+          No samples in this window
+        </Typography>
+      )}
+    </Paper>
+  );
+}
+
+function SnapshotDetails({ snapshot }: { snapshot: Snapshot }) {
+  const gauges = snapshot.gauges ?? {};
+  const { rows, healthy, total } = dependencyHealth(
+    snapshot.dependencies?.dependencies,
+  );
+  return (
+    <>
+      <Instruments gauges={gauges} />
+      <OperatingMetrics
+        gauges={gauges}
+        healthy={total ? `${healthy}/${total}` : "—"}
+      />
+      <Charts snapshot={snapshot} />
+      <Box sx={pair}>
+        <Paper
+          component="section"
+          aria-labelledby="dependency-checks"
+          sx={panel}
+        >
+          <Typography
+            id="dependency-checks"
+            component="h2"
+            variant="h5"
+            sx={{ mb: 1.5 }}
+          >
+            Dependencies
+          </Typography>
+          {total ? (
+            <DependencyRows rows={rows} />
+          ) : (
+            <Typography variant="body2" color="text.secondary">
+              No dependency checks available
+            </Typography>
+          )}
+        </Paper>
+        <TopEndpoints endpoints={snapshot.top_endpoints ?? []} />
+      </Box>
+    </>
+  );
+}
+
+export default function MonitoringPage() {
+  const { palette } = useTheme();
+  const [denied, setDenied] = useState(false);
+  const { data, isFetching, error, refetch, fulfilledTimeStamp } =
+    useGetMonitoringSnapshotQuery(undefined, {
+      pollingInterval: POLL_MS,
+      refetchOnFocus: true,
+      refetchOnReconnect: true,
+      skip: denied,
+    });
+  const status =
+    error &&
+    ("originalStatus" in error
+      ? error.originalStatus
+      : "status" in error
+        ? error.status
+        : undefined);
+  const forbidden = denied || status === 401 || status === 403;
+  // RTK Query retains the previous success across rejections. Stop subscribing on access loss.
+  useEffect(() => {
+    if (forbidden) setDenied(true);
+  }, [forbidden]);
+
+  const snapshot: Snapshot | undefined = forbidden ? undefined : data;
+  const generated = Date.parse(snapshot?.generated_at ?? "");
+  const timestamp = measured(generated) ? generated : fulfilledTimeStamp;
+  // A server clock ahead of the browser must not mask a stalled poll.
+  const expiresAt =
+    timestamp == null
+      ? undefined
+      : Math.min(timestamp, fulfilledTimeStamp ?? timestamp) + STALE_MS;
+  const [expired, setExpired] = useState<number>();
+  useEffect(() => {
+    if (expiresAt == null || expiresAt <= Date.now()) return;
+    const timer = window.setTimeout(
+      () => setExpired(expiresAt),
+      expiresAt - Date.now(),
+    );
+    return () => window.clearTimeout(timer);
+  }, [expiresAt]);
+
+  const stale =
+    !!snapshot &&
+    (!!error ||
+      expiresAt == null ||
+      expiresAt === expired ||
+      Date.now() >= expiresAt);
+  const health = parseDependencyStatus(snapshot?.overall);
+  const grafana = grafanaLink(snapshot?.grafana_url, palette.mode);
+  const title = (
+    <Typography variant="h1" sx={{ fontSize: 26 }}>
+      Monitoring
+    </Typography>
+  );
+  if (forbidden) {
+    return (
+      <Stack spacing={2}>
+        {title}
+        <Alert severity="error">
+          Access denied. Monitoring requires administrator access.
+        </Alert>
+      </Stack>
+    );
+  }
+
+  return (
+    <Box
+      sx={{
+        containerType: "inline-size",
+        display: "grid",
+        gridTemplateColumns: "minmax(0, 1fr)",
+        gap: 2,
+        pb: 2,
+      }}
+    >
+      <Stack
+        component="header"
+        direction="row"
+        flexWrap="wrap"
+        justifyContent="space-between"
+        alignItems="center"
+        gap={1.5}
+      >
+        <Box>
+          <Stack direction="row" alignItems="center" flexWrap="wrap" gap={1.25}>
+            {title}
+            {snapshot && (
+              <Chip
+                size="small"
+                variant="outlined"
+                sx={{ fontSize: 13 }}
+                label={stale ? `Last health: ${health.label}` : health.label}
+                color={stale ? "default" : health.color}
+              />
+            )}
+          </Stack>
+          <Box
+            sx={{
+              display: "flex",
+              flexWrap: "wrap",
+              columnGap: 2,
+              rowGap: 0.25,
+              mt: 0.75,
+              color: "text.secondary",
+            }}
+          >
+            {snapshot && timestamp != null && (
+              <Typography
+                variant="body2"
+                sx={{ fontVariantNumeric: "tabular-nums" }}
+              >
+                Last successful snapshot:{" "}
+                <time dateTime={new Date(timestamp).toISOString()}>
+                  {new Date(timestamp).toLocaleString()}
+                </time>
+              </Typography>
+            )}
+            <Typography variant="body2">
+              Polling every {POLL_MS / 1000}s · Prometheus scrape ~15s
+            </Typography>
+          </Box>
+        </Box>
+        <Stack
+          direction="row"
+          gap={1}
+          flexWrap="wrap"
+          sx={{ "& .MuiButton-root": { fontSize: 14, px: 1.5, py: 0.75 } }}
+        >
+          <Button
+            variant="outlined"
+            startIcon={<Refresh />}
+            onClick={() => refetch()}
+            disabled={isFetching}
+          >
             Refresh
           </Button>
-          {data?.grafana_url && (
+          {grafana && (
             <Button
-              size="small"
-              variant="outlined"
-              endIcon={<OpenInNewIcon />}
-              href={`${data.grafana_url}/d/indoc-overview/indoc-enterprise-overview?kiosk=tv&theme=dark`}
+              endIcon={<OpenInNew />}
+              href={grafana}
               target="_blank"
               rel="noopener noreferrer"
             >
@@ -233,446 +884,27 @@ const MonitoringPage: React.FC = () => {
           )}
         </Stack>
       </Stack>
-
-      {isFetching && !data && <LinearProgress sx={{ mb: 2, borderRadius: 1 }} />}
-
-      {isError && (
-        <Alert severity="error" sx={{ mb: 2 }}>
-          Failed to load monitoring snapshot
-          {error && 'status' in (error as object) ? ` (${(error as any).status})` : ''}. Check API auth and
-          Prometheus reachability.
-        </Alert>
-      )}
-
-      {(data?.warnings || []).length > 0 && (
-        <Alert severity="warning" sx={{ mb: 2 }}>
-          {(data?.warnings || []).join(' · ')}
-        </Alert>
-      )}
-
-      {/* Instrument cluster */}
-      <Paper
-        component={motion.div}
-        initial={{ opacity: 0, y: 8 }}
-        animate={{ opacity: 1, y: 0 }}
-        sx={{
-          p: { xs: 2, md: 2.5 },
-          mb: 2.5,
-          borderRadius: 3,
-          border: '1px solid',
-          borderColor: 'divider',
-          background: dark
-            ? 'linear-gradient(180deg, rgba(255,255,255,0.03) 0%, transparent 100%)'
-            : 'linear-gradient(180deg, rgba(0,0,0,0.02) 0%, transparent 100%)',
-        }}
-      >
-        <Typography
-          variant="caption"
-          sx={{
-            fontWeight: 750,
-            letterSpacing: 0.8,
-            textTransform: 'uppercase',
-            color: 'text.secondary',
-            mb: 1.75,
-            display: 'block',
-            fontSize: '0.75rem',
-          }}
-        >
-          Live instrument cluster
-        </Typography>
-        <Grid container spacing={{ xs: 2, md: 2.5 }} alignItems="flex-start" justifyContent="center">
-          <Grid item xs={6} sm={4} md={2}>
-            <Box sx={{ display: 'flex', justifyContent: 'center', py: 0.5 }}>
-              <PrecisionDial
-                value={Number(gauges?.cpu_pct) || 0}
-                label="CPU"
-                unit="%"
-                precision={0}
-                size={132}
-                status={(gauges?.cpu_pct || 0) > 85 ? 'error' : (gauges?.cpu_pct || 0) > 65 ? 'warn' : 'ok'}
-                help={{
-                  title: 'Host CPU',
-                  body: 'Current host CPU utilization sampled with the monitoring snapshot.',
-                  reading: `${Number(gauges?.cpu_pct || 0).toFixed(1)}%`,
-                }}
-              />
-            </Box>
-          </Grid>
-          <Grid item xs={6} sm={4} md={2}>
-            <Box sx={{ display: 'flex', justifyContent: 'center', py: 0.5 }}>
-              <PrecisionDial
-                value={Number(gauges?.memory_pct) || 0}
-                label="Memory"
-                unit="%"
-                precision={0}
-                size={132}
-                status={(gauges?.memory_pct || 0) > 90 ? 'error' : (gauges?.memory_pct || 0) > 75 ? 'warn' : 'ok'}
-                help={{
-                  title: 'Host memory',
-                  body: 'Percent of system memory in use.',
-                  reading: `${Number(gauges?.memory_pct || 0).toFixed(1)}% · ${formatBytes(gauges?.memory_used_bytes)}`,
-                  details: [
-                    { label: 'Used', value: formatBytes(gauges?.memory_used_bytes) },
-                    { label: 'Total', value: formatBytes(gauges?.memory_total_bytes) },
-                    { label: 'API RSS', value: formatBytes(gauges?.process_rss_bytes) },
-                  ],
-                }}
-              />
-            </Box>
-          </Grid>
-          <Grid item xs={6} sm={4} md={2}>
-            <Box sx={{ display: 'flex', justifyContent: 'center', py: 0.5 }}>
-              <ArcMeter
-                value={Math.min(100, (Number(gauges?.request_rate_rps) || 0) * 20)}
-                label="Traffic"
-                displayValue={`${formatRps(gauges?.request_rate_rps)} rps`}
-                size={132}
-                status={(gauges?.request_rate_rps || 0) > 0 ? 'active' : 'idle'}
-                help={{
-                  title: 'Request rate',
-                  body: 'HTTP requests/sec excluding the Prometheus scrape endpoint.',
-                  reading: `${formatRps(gauges?.request_rate_rps)} rps`,
-                }}
-              />
-            </Box>
-          </Grid>
-          <Grid item xs={6} sm={4} md={2}>
-            <Box sx={{ display: 'flex', justifyContent: 'center', py: 0.5 }}>
-              <NeedleGauge
-                value={Number(gauges?.latency_p95_ms ?? gauges?.latency_avg_ms) || 0}
-                max={Math.max(500, Number(gauges?.latency_p95_ms ?? gauges?.latency_avg_ms) || 0) * 1.4}
-                label="p95"
-                size={132}
-                status={
-                  (gauges?.latency_p95_ms || 0) > 1500
-                    ? 'error'
-                    : (gauges?.latency_p95_ms || 0) > 500
-                      ? 'warn'
-                      : 'ok'
-                }
-                displayValue={formatMs(gauges?.latency_p95_ms ?? gauges?.latency_avg_ms)}
-                help={{
-                  title: 'Latency',
-                  body: 'p95 request duration when histogram data is available; otherwise rolling average.',
-                  reading: `p95 ${formatMs(gauges?.latency_p95_ms)} · avg ${formatMs(gauges?.latency_avg_ms)}`,
-                }}
-              />
-            </Box>
-          </Grid>
-          <Grid item xs={6} sm={4} md={2}>
-            <Box sx={{ display: 'flex', justifyContent: 'center', py: 0.5 }}>
-              <NeedleGauge
-                value={Number(gauges?.success_rate_pct) || 0}
-                label="Success"
-                unit="%"
-                precision={1}
-                size={132}
-                status={
-                  (gauges?.success_rate_pct ?? 100) < 95
-                    ? 'error'
-                    : (gauges?.success_rate_pct ?? 100) < 99
-                      ? 'warn'
-                      : 'ok'
-                }
-                help={{
-                  title: 'Success rate',
-                  body: 'Share of non-5xx traffic over the last 5 minutes.',
-                  reading: `${Number(gauges?.success_rate_pct ?? 100).toFixed(1)}%`,
-                  details: [{ label: 'Error rps', value: formatRps(gauges?.error_rate_rps) }],
-                }}
-              />
-            </Box>
-          </Grid>
-          <Grid item xs={6} sm={4} md={2}>
-            <Box sx={{ display: 'flex', justifyContent: 'center', py: 0.5 }}>
-              <PrecisionDial
-                value={Number(gauges?.disk_pct) || 0}
-                label="Disk"
-                unit="%"
-                precision={0}
-                size={132}
-                status={(gauges?.disk_pct || 0) > 90 ? 'error' : (gauges?.disk_pct || 0) > 80 ? 'warn' : 'ok'}
-                help={{
-                  title: 'Root disk',
-                  body: 'Percent used on the root volume.',
-                  reading: `${Number(gauges?.disk_pct || 0).toFixed(1)}% · ${formatBytes(gauges?.disk_used_bytes)}`,
-                }}
-              />
-            </Box>
-          </Grid>
-        </Grid>
-      </Paper>
-
-      {/* KPI strip */}
-      <Grid container spacing={1.5} sx={{ mb: 2.5 }}>
-        {[
-          { label: 'API process', value: gauges?.backend_up ? 'UP' : 'DOWN', tone: gauges?.backend_up ? 'success' : 'error' },
-          { label: 'WebSockets', value: String(gauges?.websockets ?? 0), tone: 'default' },
-          { label: 'Celery workers', value: String(gauges?.celery_workers_online ?? 0), tone: 'default' },
-          { label: 'Tasks running', value: String(gauges?.celery_tasks_running ?? 0), tone: 'default' },
-          { label: 'API RSS', value: formatBytes(gauges?.process_rss_bytes), tone: 'default' },
-          {
-            label: 'Deps healthy',
-            value: deps ? `${deps.healthy}/${deps.total}` : '—',
-            tone: deps?.overall === 'healthy' ? 'success' : 'warning',
-          },
-        ].map((card) => (
-          <Grid item xs={6} sm={4} md={2} key={card.label}>
-            <Paper
-              sx={{
-                p: 1.5,
-                borderRadius: 2,
-                border: '1px solid',
-                borderColor: 'divider',
-                height: '100%',
-              }}
-            >
-              <Typography
-                sx={{
-                  fontWeight: 700,
-                  letterSpacing: 0.35,
-                  fontSize: '0.8rem',
-                  color: 'text.secondary',
-                }}
-              >
-                {card.label}
-              </Typography>
-              <Typography
-                sx={{
-                  fontWeight: 750,
-                  mt: 0.45,
-                  fontSize: '1.25rem',
-                  lineHeight: 1.2,
-                  fontVariantNumeric: 'tabular-nums',
-                  color:
-                    card.tone === 'success'
-                      ? 'success.main'
-                      : card.tone === 'error'
-                        ? 'error.main'
-                        : card.tone === 'warning'
-                          ? 'warning.main'
-                          : 'text.primary',
-                }}
-              >
-                {card.value}
-              </Typography>
-            </Paper>
-          </Grid>
+      {!snapshot &&
+        (error || !isFetching ? (
+          <Alert severity="error">
+            Could not load the monitoring snapshot. Retrying automatically.
+          </Alert>
+        ) : (
+          <LinearProgress aria-label="Loading monitoring snapshot" />
         ))}
-      </Grid>
-
-      <Grid container spacing={2} sx={{ mb: 2 }}>
-        <Grid item xs={12} lg={7}>
-          <ChartCard title="Request traffic" subtitle="Requests/sec and 5xx error rate · last 30 minutes">
-            <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={traffic}>
-                <defs>
-                  <linearGradient id="rpsFill" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor={chartStroke} stopOpacity={0.35} />
-                    <stop offset="100%" stopColor={chartStroke} stopOpacity={0} />
-                  </linearGradient>
-                </defs>
-                <CartesianGrid stroke={grid} strokeDasharray="3 3" />
-                <XAxis dataKey="label" tick={{ fontSize: 11 }} minTickGap={24} />
-                <YAxis tick={{ fontSize: 11 }} width={42} />
-                <RechartsTooltip
-                  contentStyle={{
-                    background: dark ? '#0f172a' : '#fff',
-                    border: `1px solid ${grid}`,
-                    borderRadius: 8,
-                  }}
-                />
-                <Legend />
-                <Area type="monotone" dataKey="rps" name="req/s" stroke={chartStroke} fill="url(#rpsFill)" strokeWidth={2} />
-                <Area type="monotone" dataKey="errors" name="5xx/s" stroke={errStroke} fill="transparent" strokeWidth={2} />
-              </AreaChart>
-            </ResponsiveContainer>
-          </ChartCard>
-        </Grid>
-        <Grid item xs={12} lg={5}>
-          <ChartCard title="Latency" subtitle="Average request duration (ms) · last 30 minutes">
-            <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={latency}>
-                <defs>
-                  <linearGradient id="latFill" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="#a78bfa" stopOpacity={0.35} />
-                    <stop offset="100%" stopColor="#a78bfa" stopOpacity={0} />
-                  </linearGradient>
-                </defs>
-                <CartesianGrid stroke={grid} strokeDasharray="3 3" />
-                <XAxis dataKey="label" tick={{ fontSize: 11 }} minTickGap={24} />
-                <YAxis tick={{ fontSize: 11 }} width={48} />
-                <RechartsTooltip
-                  contentStyle={{
-                    background: dark ? '#0f172a' : '#fff',
-                    border: `1px solid ${grid}`,
-                    borderRadius: 8,
-                  }}
-                  formatter={(v: any) => [`${Number(v).toFixed(1)} ms`, 'latency']}
-                />
-                <Area type="monotone" dataKey="ms" name="ms" stroke="#a78bfa" fill="url(#latFill)" strokeWidth={2} />
-              </AreaChart>
-            </ResponsiveContainer>
-          </ChartCard>
-        </Grid>
-        <Grid item xs={12} lg={7}>
-          <ChartCard title="CPU utilization" subtitle="Host CPU % · last 30 minutes" height={220}>
-            <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={cpuSeries}>
-                <CartesianGrid stroke={grid} strokeDasharray="3 3" />
-                <XAxis dataKey="label" tick={{ fontSize: 11 }} minTickGap={24} />
-                <YAxis domain={[0, 100]} tick={{ fontSize: 11 }} width={36} />
-                <RechartsTooltip
-                  contentStyle={{
-                    background: dark ? '#0f172a' : '#fff',
-                    border: `1px solid ${grid}`,
-                    borderRadius: 8,
-                  }}
-                />
-                <Area type="monotone" dataKey="cpu" name="CPU %" stroke="#34d399" fill="rgba(52,211,153,0.18)" strokeWidth={2} />
-              </AreaChart>
-            </ResponsiveContainer>
-          </ChartCard>
-        </Grid>
-        <Grid item xs={12} lg={5}>
-          <ChartCard title="Status codes · 1h" subtitle="Request volume by HTTP status" height={220}>
-            {statusBars.length === 0 ? (
-              <Box sx={{ height: '100%', display: 'grid', placeItems: 'center' }}>
-                <Typography color="text.secondary">No traffic in window</Typography>
-              </Box>
-            ) : (
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={statusBars} layout="vertical" margin={{ left: 8 }}>
-                  <CartesianGrid stroke={grid} strokeDasharray="3 3" />
-                  <XAxis type="number" tick={{ fontSize: 11 }} />
-                  <YAxis type="category" dataKey="status" width={48} tick={{ fontSize: 12, fontWeight: 700 }} />
-                  <RechartsTooltip
-                    contentStyle={{
-                      background: dark ? '#0f172a' : '#fff',
-                      border: `1px solid ${grid}`,
-                      borderRadius: 8,
-                    }}
-                  />
-                  <Bar dataKey="count" name="requests" fill={chartStroke} radius={[0, 6, 6, 0]} />
-                </BarChart>
-              </ResponsiveContainer>
-            )}
-          </ChartCard>
-        </Grid>
-      </Grid>
-
-      <Grid container spacing={2}>
-        <Grid item xs={12} md={5}>
-          <Paper sx={{ p: 2, borderRadius: 2.5, border: '1px solid', borderColor: 'divider', height: '100%' }}>
-            <Typography variant="subtitle1" sx={{ fontWeight: 750, mb: 1.5 }}>
-              Dependencies
-            </Typography>
-            <Stack spacing={1}>
-              {Object.entries(deps?.dependencies || {}).map(([name, raw]) => {
-                const short = depShort(String(raw))
-                const detail = depDetail(String(raw))
-                const tone = statusTone(String(raw))
-                return (
-                  <Box
-                    key={name}
-                    sx={{
-                      display: 'flex',
-                      gap: 1.25,
-                      alignItems: 'flex-start',
-                      p: 1.1,
-                      borderRadius: 1.5,
-                      border: '1px solid',
-                      borderColor: 'divider',
-                      bgcolor: dark ? 'rgba(255,255,255,0.02)' : 'rgba(0,0,0,0.015)',
-                    }}
-                  >
-                    <Chip
-                      size="small"
-                      label={short}
-                      color={tone === 'ok' ? 'success' : tone === 'warn' ? 'warning' : 'error'}
-                      sx={{ height: 22, fontWeight: 750, minWidth: 56 }}
-                    />
-                    <Box sx={{ minWidth: 0, flex: 1 }}>
-                      <Typography variant="body2" sx={{ fontWeight: 700, textTransform: 'capitalize' }}>
-                        {name}
-                      </Typography>
-                      {detail && (
-                        <Typography
-                          variant="caption"
-                          color="text.secondary"
-                          sx={{ display: 'block', wordBreak: 'break-word', lineHeight: 1.35 }}
-                        >
-                          {detail}
-                        </Typography>
-                      )}
-                    </Box>
-                  </Box>
-                )
-              })}
-              {!deps && (
-                <Typography variant="body2" color="text.secondary">
-                  Waiting for dependency probes…
-                </Typography>
-              )}
-            </Stack>
-          </Paper>
-        </Grid>
-
-        <Grid item xs={12} md={7}>
-          <Paper sx={{ p: 2, borderRadius: 2.5, border: '1px solid', borderColor: 'divider', height: '100%' }}>
-            <Typography variant="subtitle1" sx={{ fontWeight: 750, mb: 1 }}>
-              Top endpoints · 1h
-            </Typography>
-            <Table size="small" stickyHeader>
-              <TableHead>
-                <TableRow>
-                  <TableCell sx={{ fontWeight: 750 }}>Method</TableCell>
-                  <TableCell sx={{ fontWeight: 750 }}>Endpoint</TableCell>
-                  <TableCell align="right" sx={{ fontWeight: 750 }}>
-                    Requests
-                  </TableCell>
-                </TableRow>
-              </TableHead>
-              <TableBody>
-                {(data?.top_endpoints || []).length === 0 && (
-                  <TableRow>
-                    <TableCell colSpan={3}>
-                      <Typography variant="body2" color="text.secondary">
-                        No application traffic in the last hour (scrape traffic excluded).
-                      </Typography>
-                    </TableCell>
-                  </TableRow>
-                )}
-                {(data?.top_endpoints || []).map((row: any) => (
-                  <TableRow key={`${row.method}-${row.endpoint}`} hover>
-                    <TableCell sx={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontWeight: 700 }}>
-                      {row.method || '—'}
-                    </TableCell>
-                    <TableCell
-                      sx={{
-                        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-                        fontSize: '0.85rem',
-                        maxWidth: 420,
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        whiteSpace: 'nowrap',
-                      }}
-                      title={row.endpoint}
-                    >
-                      {row.endpoint || '—'}
-                    </TableCell>
-                    <TableCell align="right" sx={{ fontVariantNumeric: 'tabular-nums', fontWeight: 700 }}>
-                      {Math.round(Number(row.value) || 0).toLocaleString()}
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          </Paper>
-        </Grid>
-      </Grid>
+      {stale && (
+        <Alert severity="warning">
+          {error ? "Poll failed." : `No new snapshot in ${STALE_MS / 1000}s.`}{" "}
+          Showing stale data from the last successful snapshot.
+        </Alert>
+      )}
+      {!!snapshot?.warnings?.length && (
+        <Alert severity="warning">
+          Some Prometheus metrics are unavailable. Missing readings are shown as
+          —.
+        </Alert>
+      )}
+      {snapshot && <SnapshotDetails snapshot={snapshot} />}
     </Box>
-  )
+  );
 }
-
-export default MonitoringPage

@@ -1,24 +1,21 @@
 """
 Application settings endpoints
 """
+
 from typing import Any, Dict
-from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.session import get_db
-from app.core.security import get_current_user
+from fastapi import APIRouter, Depends
+
 from app.core.config import settings as app_settings
-from app.models.user import User
+from app.core.security import display_service_url, require_admin
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(require_admin)])
 
 
 @router.get("/")
-async def get_settings(
-    current_user: User = Depends(get_current_user)
-) -> Dict[str, Any]:
+async def get_settings() -> Dict[str, Any]:
     """Get application settings (non-sensitive)"""
-    
+
     # Return only non-sensitive settings
     return {
         "app_name": app_settings.APP_NAME,
@@ -31,84 +28,57 @@ async def get_settings(
         "enable_telemetry": app_settings.ENABLE_TELEMETRY,
         "enable_audit_logging": app_settings.ENABLE_AUDIT_LOGGING,
         "enable_field_encryption": app_settings.ENABLE_FIELD_ENCRYPTION,
-        "ollama_model": app_settings.OLLAMA_MODEL
+        "ollama_model": app_settings.OLLAMA_MODEL,
     }
 
 
 @router.get("/admin")
-async def get_admin_settings(
-    current_user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db)
-) -> Dict[str, Any]:
+async def get_admin_settings() -> Dict[str, Any]:
     """Get admin settings (requires admin role)"""
-    
-    # Only admins can view admin settings
-    if getattr(current_user.role, "value", current_user.role) != "Admin":
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only administrators can view admin settings"
-        )
-    
     return {
         "database": {
             "host": app_settings.POSTGRES_HOST,
             "port": app_settings.POSTGRES_PORT,
             "database": app_settings.POSTGRES_DB,
-            "user": app_settings.POSTGRES_USER
+            "user": app_settings.POSTGRES_USER,
         },
         "elasticsearch": {
-            "url": app_settings.ELASTICSEARCH_URL,
-            "index": app_settings.ELASTICSEARCH_INDEX
+            "url": display_service_url(app_settings.ELASTICSEARCH_URL),
+            "index": app_settings.ELASTICSEARCH_INDEX,
         },
         "qdrant": {
-            "url": app_settings.WEAVIATE_URL,
-            "class": app_settings.WEAVIATE_CLASS
+            "url": display_service_url(app_settings.QDRANT_URL),
+            "collection": app_settings.QDRANT_COLLECTION,
         },
-        "redis": {
-            "url": app_settings.REDIS_URL
-        },
+        "redis": {"url": display_service_url(app_settings.REDIS_URL)},
         "ollama": {
-            "base_url": app_settings.OLLAMA_BASE_URL,
+            "base_url": display_service_url(app_settings.OLLAMA_BASE_URL),
             "model": app_settings.OLLAMA_MODEL,
-            "timeout": app_settings.LLM_TIMEOUT_S
+            "timeout": app_settings.LLM_TIMEOUT_S,
         },
         "storage": {
             "temp_path": str(app_settings.TEMP_REPO_PATH),
-            "storage_path": str(app_settings.STORAGE_PATH)
-        }
+            "storage_path": str(app_settings.STORAGE_PATH),
+        },
     }
 
 
 @router.put("/admin")
-async def update_admin_settings(
-    settings_update: Dict[str, Any],
-    current_user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db)
-) -> Dict[str, Any]:
+async def update_admin_settings(settings_update: Dict[str, Any]) -> Dict[str, Any]:
     """Update admin settings (requires admin role)"""
-    
-    # Only admins can update settings
-    if getattr(current_user.role, "value", current_user.role) != "Admin":
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only administrators can update settings"
-        )
-    
     # In a real implementation, this would update configuration
     # For now, return a success message
     return {
         "status": "success",
         "message": "Settings update is not implemented in this version",
-        "note": "Settings are currently managed through environment variables"
+        "note": "Settings are currently managed through environment variables",
     }
 
 
 @router.get("/features")
-async def get_feature_flags(
-    current_user: User = Depends(get_current_user)
-) -> Dict[str, bool]:
+async def get_feature_flags() -> Dict[str, bool]:
     """Get feature flags"""
-    
+
     return {
         "telemetry_enabled": app_settings.ENABLE_TELEMETRY,
         "audit_logging_enabled": app_settings.ENABLE_AUDIT_LOGGING,
@@ -116,49 +86,55 @@ async def get_feature_flags(
         "email_ingestion_enabled": bool(app_settings.EMAIL_IMAP_SERVER),
         "mcp_enabled": True,
         "bulk_upload_enabled": True,
-        "advanced_search_enabled": True
+        "advanced_search_enabled": True,
     }
 
 
 @router.get("/health/dependencies")
-async def check_dependencies_health(
-    current_user: User = Depends(get_current_user)
-) -> Dict[str, Any]:
+async def check_dependencies_health() -> Dict[str, Any]:
     """Check health of all dependencies"""
-    
+
     health_status = {
         "database": "unknown",
         "elasticsearch": "unknown",
         "qdrant": "unknown",
         "redis": "unknown",
-        "ollama": "unknown"
+        "ollama": "unknown",
     }
-    
+
     # Check database
     try:
         from sqlalchemy import text
+
         from app.db.session import async_engine
+
         async with async_engine.connect() as conn:
             await conn.execute(text("SELECT 1"))
         health_status["database"] = "healthy"
-    except Exception as e:
-        health_status["database"] = f"unhealthy: {str(e)}"
-    
+    except Exception:
+        health_status["database"] = "unhealthy"
+
     # Check Elasticsearch
     try:
         import httpx
+
         async with httpx.AsyncClient() as client:
-            response = await client.get(f"{app_settings.ELASTICSEARCH_URL}/_cluster/health")
+            response = await client.get(
+                f"{app_settings.ELASTICSEARCH_URL}/_cluster/health"
+            )
             if response.status_code == 200:
                 health_status["elasticsearch"] = "healthy"
             else:
-                health_status["elasticsearch"] = f"unhealthy: status {response.status_code}"
-    except Exception as e:
-        health_status["elasticsearch"] = f"unhealthy: {str(e)}"
-    
+                health_status["elasticsearch"] = (
+                    f"unhealthy: status {response.status_code}"
+                )
+    except Exception:
+        health_status["elasticsearch"] = "unhealthy"
+
     # Check Qdrant
     try:
         import httpx
+
         async with httpx.AsyncClient(timeout=3.0) as client:
             response = await client.get(f"{app_settings.QDRANT_URL}/readyz")
             if response.status_code == 200:
@@ -169,36 +145,40 @@ async def check_dependencies_health(
                 if response.status_code == 200:
                     health_status["qdrant"] = "healthy"
                 else:
-                    health_status["qdrant"] = f"unhealthy: status {response.status_code}"
-    except Exception as e:
-        health_status["qdrant"] = f"unhealthy: {str(e)}"
-    
+                    health_status["qdrant"] = (
+                        f"unhealthy: status {response.status_code}"
+                    )
+    except Exception:
+        health_status["qdrant"] = "unhealthy"
+
     # Check Redis
     try:
         import redis.asyncio as redis
+
         r = redis.from_url(app_settings.REDIS_URL)
         await r.ping()
         health_status["redis"] = "healthy"
         await r.close()
-    except Exception as e:
-        health_status["redis"] = f"unhealthy: {str(e)}"
-    
+    except Exception:
+        health_status["redis"] = "unhealthy"
+
     # Check Ollama
     try:
         import httpx
+
         async with httpx.AsyncClient() as client:
             response = await client.get(f"{app_settings.OLLAMA_BASE_URL}/api/tags")
             if response.status_code == 200:
                 health_status["ollama"] = "healthy"
             else:
                 health_status["ollama"] = f"unhealthy: status {response.status_code}"
-    except Exception as e:
-        health_status["ollama"] = f"unhealthy: {str(e)}"
-    
+    except Exception:
+        health_status["ollama"] = "unhealthy"
+
     # Calculate overall health
     all_healthy = all(status == "healthy" for status in health_status.values())
-    
+
     return {
         "overall": "healthy" if all_healthy else "degraded",
-        "dependencies": health_status
+        "dependencies": health_status,
     }

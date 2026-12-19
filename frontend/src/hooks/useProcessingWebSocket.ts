@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from "react";
 
 export interface ProcessingUpdate {
   type: string;
@@ -12,69 +12,69 @@ export interface ProcessingUpdate {
   timestamp: string;
 }
 
-export const useProcessingWebSocket = (onUpdate: (update: ProcessingUpdate) => void) => {
+export const useProcessingWebSocket = (
+  onUpdate: (update: ProcessingUpdate) => void,
+) => {
   const [isConnected, setIsConnected] = useState(false);
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimeoutRef = useRef<NodeJS.Timeout>();
 
   useEffect(() => {
     let isActive = true;
-    
+
     const connect = () => {
-      const token = localStorage.getItem('token');
+      const token = localStorage.getItem("token");
       if (!token) {
-        console.warn('No token available for WebSocket connection');
-        return;
-      }
-      
-      if (!isActive) {
-        console.log('Component unmounting, skipping WebSocket connection');
+        console.warn("No token available for WebSocket connection");
         return;
       }
 
-      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const wsUrl = `${protocol}//${window.location.hostname}:8001/api/v1/ws/processing?token=${token}`;
+      if (!isActive) {
+        console.log("Component unmounting, skipping WebSocket connection");
+        return;
+      }
+
+      const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+      const wsUrl = `${protocol}//${window.location.host}/api/v1/ws/processing?token=${encodeURIComponent(token)}`;
 
       try {
         const ws = new WebSocket(wsUrl);
         wsRef.current = ws;
 
         ws.onopen = () => {
-          console.log('✅ Processing WebSocket connected');
+          console.log("✅ Processing WebSocket connected");
           setIsConnected(true);
         };
 
         ws.onmessage = (event) => {
           try {
             const data = JSON.parse(event.data);
-            console.log('📨 Processing update:', data);
+
             onUpdate(data);
-          } catch (err) {
-            console.error('Failed to parse WebSocket message:', err);
+          } catch {
+            console.warn("Invalid processing update");
           }
         };
 
-        ws.onerror = (error) => {
-          console.error('❌ WebSocket error:', error);
-        };
+        ws.onerror = () => setIsConnected(false);
 
         ws.onclose = () => {
-          console.log('🔌 Processing WebSocket disconnected');
+          console.log("🔌 Processing WebSocket disconnected");
           setIsConnected(false);
           wsRef.current = null;
-          
+
           // Only reconnect if component is still mounted
           if (isActive) {
             reconnectTimeoutRef.current = setTimeout(() => {
               if (isActive) {
-                console.log('🔄 Reconnecting WebSocket...');
+                console.log("🔄 Reconnecting WebSocket...");
                 connect();
               }
             }, 3000);
           }
         };
       } catch (err) {
-        console.error('Failed to create WebSocket:', err);
+        console.error("Failed to create WebSocket:", err);
       }
     };
 
@@ -85,7 +85,7 @@ export const useProcessingWebSocket = (onUpdate: (update: ProcessingUpdate) => v
       if (reconnectTimeoutRef.current) {
         clearTimeout(reconnectTimeoutRef.current);
       }
-      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      if (wsRef.current && wsRef.current.readyState < WebSocket.CLOSING) {
         wsRef.current.close();
       }
       wsRef.current = null;
@@ -94,4 +94,3 @@ export const useProcessingWebSocket = (onUpdate: (update: ProcessingUpdate) => v
 
   return { isConnected };
 };
-

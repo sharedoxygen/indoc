@@ -50,11 +50,19 @@ export default function Logo({
   );
 }
 
-export function SharedOxygen({ compact = false }: { compact?: boolean }) {
+export function SharedOxygen({
+  compact = false,
+  iconOnly = false,
+}: {
+  compact?: boolean;
+  iconOnly?: boolean;
+}) {
   const size = compact ? 30 : 38;
   return (
     <Link
       href="https://www.sharedoxygen.com/"
+      aria-label="Shared Oxygen"
+      title={iconOnly ? "Shared Oxygen" : undefined}
       target="_blank"
       rel="noopener noreferrer"
       color="inherit"
@@ -80,7 +88,7 @@ export function SharedOxygen({ compact = false }: { compact?: boolean }) {
           boxShadow: "0 0 0 1px #94b9ec66, 0 2px 6px #05183924",
         }}
       />
-      Shared Oxygen
+      {!iconOnly && "Shared Oxygen"}
     </Link>
   );
 }

@@ -1,41 +1,43 @@
-import React, { useEffect, useMemo, useState } from "react";
-import { Link, Outlet, useNavigate, useLocation } from "react-router-dom";
+import { useEffect, useState } from "react";
+import { Link, Outlet, useLocation, useNavigate } from "react-router-dom";
 import {
-  Box,
-  Drawer,
   AppBar,
-  Toolbar,
-  List,
-  Typography,
+  Avatar,
+  Box,
+  Button,
+  ButtonBase,
   Divider,
+  Drawer,
   IconButton,
-  ListItem,
   ListItemButton,
   ListItemIcon,
-  ListItemText,
-  Avatar,
   Menu,
   MenuItem,
-  ButtonBase,
-  Collapse,
+  Stack,
+  Toolbar,
+  Tooltip,
+  Typography,
   useMediaQuery,
   type Theme,
 } from "@mui/material";
 import {
-  Menu as MenuIcon,
-  DashboardOutlined as DashboardIcon,
-  DescriptionOutlined as DocumentIcon,
-  PeopleOutline as PeopleIcon,
-  SettingsOutlined as SettingsIcon,
-  History as HistoryIcon,
-  Logout as LogoutIcon,
-  Timeline as TimelineIcon,
-  ShieldOutlined as SecurityIcon,
-  Terminal as TerminalIcon,
-  Search as SearchInspectorIcon,
-  ChevronRight,
+  AdminPanelSettingsOutlined,
+  ArrowBack,
+  DashboardOutlined,
   ExpandMore,
-  AutoAwesomeOutlined as InsightIcon,
+  FolderOpenOutlined,
+  History,
+  HomeOutlined,
+  Logout,
+  ManageSearchOutlined,
+  Menu as MenuIcon,
+  MenuOpen,
+  PeopleOutline,
+  Search,
+  SettingsOutlined,
+  ShieldOutlined,
+  Terminal,
+  Timeline,
 } from "@mui/icons-material";
 import { useAppSelector, useAppDispatch } from "../hooks/redux";
 import { logout } from "../store/slices/authSlice";
@@ -43,443 +45,411 @@ import ColorModeButton from "../components/ColorModeButton";
 import Logo, { SharedOxygen } from "../components/Logo";
 import { TokenExpiryIndicator } from "../components/TokenExpiryIndicator";
 
-const drawerWidth = 248;
+function readCompact(key: string) {
+  try {
+    return localStorage.getItem(key) === "true";
+  } catch {
+    return false;
+  }
+}
+const workspace = [
+  { label: "Home", path: "/dashboard", Icon: HomeOutlined },
+  { label: "Research Desk", path: "/chat", Icon: ManageSearchOutlined },
+  { label: "Documents", path: "/documents", Icon: FolderOpenOutlined },
+];
+const management = [
+  {
+    label: "Overview",
+    path: "/admin",
+    Icon: DashboardOutlined,
+    roles: ["Admin"],
+  },
+  {
+    label: "Identity",
+    path: "/identity",
+    Icon: ShieldOutlined,
+    roles: ["Admin", "Manager"],
+  },
+  {
+    label: "Team",
+    path: "/team",
+    Icon: PeopleOutline,
+    roles: ["Admin", "Manager"],
+  },
+  {
+    label: "Audit Trail",
+    path: "/audit",
+    Icon: History,
+    roles: ["Admin", "Manager", "Compliance"],
+  },
+  {
+    label: "Search Inspector",
+    path: "/search-inspector",
+    Icon: Search,
+    roles: ["Admin"],
+  },
+  { label: "System Logs", path: "/logs", Icon: Terminal, roles: ["Admin"] },
+  {
+    label: "Monitoring",
+    path: "/monitoring",
+    Icon: Timeline,
+    roles: ["Admin"],
+  },
+  {
+    label: "Settings",
+    path: "/settings",
+    Icon: SettingsOutlined,
+    roles: ["Admin"],
+  },
+];
 
-type NavItem = {
-  text: string;
-  icon: React.ReactNode;
-  path: string;
-  roles: string[];
-};
-
-type NavCategory = {
-  id: string;
-  label: string;
-  items: NavItem[];
-};
-
-const NAV_STORAGE_KEY = "indoc.nav.collapsed";
-
-const MainLayout: React.FC = () => {
+export default function MainLayout() {
   const navigate = useNavigate();
-  const location = useLocation();
+  const { pathname } = useLocation();
   const dispatch = useAppDispatch();
-  const { user } = useAppSelector((state) => state.auth);
+  const user = useAppSelector((state) => state.auth.user);
   const desktop = useMediaQuery((theme: Theme) => theme.breakpoints.up("md"));
+  const wide = useMediaQuery((theme: Theme) => theme.breakpoints.up("lg"));
   const [mobileOpen, setMobileOpen] = useState(false);
-  const [anchorEl, setAnchorEl] = useState<null | HTMLElement>(null);
-  const [collapsed, setCollapsed] = useState<Record<string, boolean>>(() => {
+  const [anchor, setAnchor] = useState<HTMLElement | null>(null);
+  const [compactWorkspace, setCompactWorkspace] = useState(() =>
+    readCompact("indoc.workspace.compact"),
+  );
+  const [compactSidebar, setCompactSidebar] = useState(() =>
+    readCompact("indoc.nav.compact"),
+  );
+  const tools = management.filter(
+    ({ roles }) => user && roles.includes(user.role),
+  );
+  const managing = tools.some(({ path }) => path === pathname);
+  const area = user?.role === "Admin" ? "Administration" : "Governance";
+  const active =
+    pathname.startsWith("/document/") || pathname === "/upload"
+      ? "/documents"
+      : pathname;
+  const compact = managing ? compactSidebar : compactWorkspace;
+  const rail = desktop && compact;
+  const drawerWidth = rail ? 72 : 244;
+  const closeMenu = () => setAnchor(null);
+  const toggleCompact = () => {
+    if (managing) setCompactSidebar(!compact);
+    else setCompactWorkspace(!compact);
     try {
-      const raw = localStorage.getItem(NAV_STORAGE_KEY);
-      if (!raw) return {};
-      const parsed = JSON.parse(raw);
-      return parsed && typeof parsed === "object" ? parsed : {};
+      localStorage.setItem(
+        managing ? "indoc.nav.compact" : "indoc.workspace.compact",
+        String(!compact),
+      );
     } catch {
-      return {};
+      // The current window can still use compact navigation.
     }
-  });
+  };
 
   useEffect(() => {
-    localStorage.setItem(NAV_STORAGE_KEY, JSON.stringify(collapsed));
-  }, [collapsed]);
+    setMobileOpen(false);
+    closeMenu();
+    window.scrollTo(0, 0);
+  }, [pathname]);
 
-  const handleDrawerToggle = () => setMobileOpen(!mobileOpen);
-  const handleProfileMenuOpen = (event: React.MouseEvent<HTMLElement>) =>
-    setAnchorEl(event.currentTarget);
-  const handleProfileMenuClose = () => setAnchorEl(null);
-
-  const handleLogout = async () => {
-    try {
-      await dispatch(logout()).unwrap();
-    } catch {
-      /* proceed */
-    }
+  const signOut = async () => {
+    closeMenu();
+    await dispatch(logout());
     navigate("/login");
   };
-
-  const categories: NavCategory[] = useMemo(
-    () => [
-      {
-        id: "workspace",
-        label: "Workspace",
-
-        items: [
-          {
-            text: "Dashboard",
-            icon: <DashboardIcon />,
-            path: "/dashboard",
-            roles: ["all"],
-          },
-          {
-            text: "Research Desk",
-            icon: <InsightIcon />,
-            path: "/chat",
-            roles: ["all"],
-          },
-          {
-            text: "Documents",
-            icon: <DocumentIcon />,
-            path: "/documents",
-            roles: ["all"],
-          },
-        ],
-      },
-      {
-        id: "governance",
-        label: "Governance",
-
-        items: [
-          {
-            text: "Identity",
-            icon: <SecurityIcon />,
-            path: "/identity",
-            roles: ["Admin", "Manager"],
-          },
-          {
-            text: "Team",
-            icon: <PeopleIcon />,
-            path: "/team",
-            roles: ["Manager"],
-          },
-          {
-            text: "Audit Trail",
-            icon: <HistoryIcon />,
-            path: "/audit",
-            roles: ["Admin", "Manager", "Compliance"],
-          },
-        ],
-      },
-      {
-        id: "system",
-        label: "System",
-
-        items: [
-          {
-            text: "Search Inspector",
-            icon: <SearchInspectorIcon />,
-            path: "/search-inspector",
-            roles: ["Admin", "Manager"],
-          },
-          {
-            text: "System Logs",
-            icon: <TerminalIcon />,
-            path: "/logs",
-            roles: ["Admin"],
-          },
-          {
-            text: "Monitoring",
-            icon: <TimelineIcon />,
-            path: "/monitoring",
-            roles: ["Admin", "Manager"],
-          },
-          {
-            text: "Settings",
-            icon: <SettingsIcon />,
-            path: "/settings",
-            roles: ["Admin"],
-          },
-        ],
-      },
-    ],
-    [],
-  );
-
-  const roleOk = (roles: string[]) =>
-    roles.includes("all") || (user && roles.includes(user.role));
-
-  const visibleCategories = categories
-    .map((cat) => ({
-      ...cat,
-      items: cat.items.filter((item) => roleOk(item.roles)),
-    }))
-    .filter((cat) => cat.items.length > 0);
-
-  const activeCategory = visibleCategories.find((cat) =>
-    cat.items.some((item) => item.path === location.pathname),
-  );
-  const activeTitle =
-    activeCategory?.items.find((item) => item.path === location.pathname)
-      ?.text ?? (location.pathname === "/upload" ? "Upload" : "Document");
-
-  // Auto-expand category containing the active route
-  useEffect(() => {
-    if (activeCategory && collapsed[activeCategory.id]) {
-      setCollapsed((prev) => ({ ...prev, [activeCategory.id]: false }));
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [location.pathname]);
-
-  const toggleCategory = (id: string) => {
-    setCollapsed((prev) => ({ ...prev, [id]: !prev[id] }));
-  };
-
-  const drawer = (
-    <Box
-      sx={{
-        height: "100%",
-        display: "flex",
-        flexDirection: "column",
-        bgcolor: "background.paper",
-      }}
-    >
-      <Toolbar sx={{ minHeight: 64 }}>
-        <Box
-          component={Link}
-          to="/dashboard"
-          onClick={() => setMobileOpen(false)}
-          aria-label="inDoc home"
-          sx={{ display: "flex", color: "inherit", textDecoration: "none" }}
-        >
-          <Logo />
-        </Box>
-      </Toolbar>
-      <Divider />
-
-      <Box sx={{ flexGrow: 1, overflow: "auto", px: 1.5, py: 2 }}>
-        {visibleCategories.map((cat) => {
-          const isOpen = !collapsed[cat.id];
-          const hasActive = cat.items.some((i) => location.pathname === i.path);
-          return (
-            <Box key={cat.id} sx={{ mb: 2 }}>
-              <ListItemButton
-                onClick={() => toggleCategory(cat.id)}
-                aria-expanded={isOpen}
-                sx={{
-                  py: 0.6,
-                  px: 1.5,
-                  m: 0,
-                  color:
-                    hasActive && !isOpen ? "primary.main" : "text.secondary",
-                }}
-              >
-                <ListItemText
-                  primary={cat.label}
-                  primaryTypographyProps={{
-                    fontSize: "0.68rem",
-                    fontWeight: 660,
-                    letterSpacing: 1.2,
-                    textTransform: "uppercase",
-                  }}
-                />
-                <ExpandMore
-                  sx={{
-                    fontSize: 17,
-                    transform: isOpen ? "none" : "rotate(-90deg)",
-                  }}
-                />
-              </ListItemButton>
-
-              <Collapse in={isOpen} timeout="auto" unmountOnExit>
-                <List dense disablePadding sx={{ mt: 0.25 }}>
-                  {cat.items.map((item) => {
-                    const selected = location.pathname === item.path;
-                    return (
-                      <ListItem key={item.path} disablePadding>
-                        <ListItemButton
-                          component={Link}
-                          to={item.path}
-                          selected={selected}
-                          aria-current={selected ? "page" : undefined}
-                          onClick={() => setMobileOpen(false)}
-                          sx={{ mx: 0, my: 0.2, px: 1.5, minHeight: 42 }}
-                        >
-                          <ListItemIcon
-                            sx={{
-                              minWidth: 33,
-                              color: selected ? "inherit" : "text.secondary",
-                              "& svg": { fontSize: 20 },
-                            }}
-                          >
-                            {item.icon}
-                          </ListItemIcon>
-                          <ListItemText
-                            primary={item.text}
-                            primaryTypographyProps={{
-                              fontWeight: selected ? 620 : 490,
-                              fontSize: "0.875rem",
-                            }}
-                          />
-                        </ListItemButton>
-                      </ListItem>
-                    );
-                  })}
-                </List>
-              </Collapse>
-            </Box>
-          );
-        })}
-      </Box>
-
-      <Box
-        sx={{
-          px: 3,
-          py: 2.25,
-          borderTop: 1,
-          borderColor: "divider",
-          display: "flex",
-        }}
-      >
-        <SharedOxygen compact />
-      </Box>
-    </Box>
-  );
 
   return (
     <Box sx={{ display: "flex", width: "100%" }}>
       <TokenExpiryIndicator />
-
       <AppBar
         position="fixed"
         elevation={0}
-        sx={{
-          width: { md: `calc(100% - ${drawerWidth}px)` },
-          borderBottom: "1px solid",
-          borderColor: "divider",
-          bgcolor: "background.paper",
-          color: "text.primary",
-        }}
+        sx={{ borderBottom: 1, borderColor: "divider" }}
       >
-        <Toolbar sx={{ minHeight: 64, gap: 1, color: "text.secondary" }}>
-          {!desktop ? (
-            <>
-              <IconButton
-                color="inherit"
-                aria-label="Open drawer"
-                edge="start"
-                onClick={handleDrawerToggle}
-              >
-                <MenuIcon />
-              </IconButton>
-              <Logo variant="icon" size="small" />
-            </>
-          ) : (
-            <>
-              <Typography variant="body2">
-                {activeCategory?.label ?? "Workspace"}
-              </Typography>
-              <ChevronRight sx={{ fontSize: 16 }} />
-            </>
+        <Toolbar
+          disableGutters
+          sx={{
+            height: 64,
+            minHeight: "64px !important",
+            maxWidth: 1520,
+            mx: "auto",
+            width: "100%",
+            px: { xs: 1.5, sm: 3, lg: 5 },
+            gap: { xs: 0.5, sm: 1.5 },
+            color: "text.secondary",
+          }}
+        >
+          {!desktop && (
+            <IconButton
+              aria-label="Open drawer"
+              onClick={() => setMobileOpen(true)}
+              edge="start"
+              color="inherit"
+            >
+              <MenuIcon />
+            </IconButton>
           )}
-          <Typography
-            variant="h6"
-            noWrap
-            component={location.pathname === "/dashboard" ? "h1" : "div"}
-            sx={{ flexGrow: 1, color: "text.primary" }}
+          <Stack
+            direction="row"
+            alignItems="center"
+            gap={2}
+            sx={{ flex: 1, color: "text.primary" }}
           >
-            {activeTitle}
-          </Typography>
-          <ColorModeButton />
-          <Divider
-            orientation="vertical"
-            sx={{ height: 24, mx: 0.5, display: { xs: "none", sm: "block" } }}
-          />
-          <ButtonBase
-            onClick={handleProfileMenuOpen}
-            aria-label="Profile menu"
-            aria-haspopup="menu"
-            aria-expanded={Boolean(anchorEl)}
-            sx={{
-              gap: 1.25,
-              p: 0.5,
-              borderRadius: 1.5,
-              "&:hover": { bgcolor: "action.hover" },
-            }}
-          >
-            <Avatar
-              sx={{
-                width: 34,
-                height: 34,
-                fontSize: 14,
-                fontWeight: 650,
-                color: "primary.main",
-                bgcolor: "action.selected",
-              }}
+            <Stack
+              direction="row"
+              gap={2}
+              alignItems="center"
+              display={{ xs: managing ? "none" : "flex", sm: "flex" }}
             >
-              {user?.full_name?.charAt(0) || user?.email?.charAt(0) || "U"}
-            </Avatar>
+              <SharedOxygen compact iconOnly={!wide} />
+              <Divider orientation="vertical" sx={{ height: 24 }} />
+            </Stack>
             <Box
+              component={Link}
+              to="/dashboard"
+              aria-label="inDoc home"
+              sx={{ display: "flex", color: "inherit", textDecoration: "none" }}
+            >
+              <Logo size={desktop ? "medium" : "small"} />
+            </Box>
+          </Stack>
+          {managing ? (
+            <Button
+              component={Link}
+              to="/dashboard"
+              aria-label="Back to workspace"
+              startIcon={<ArrowBack />}
               sx={{
-                display: { xs: "none", sm: "block" },
-                textAlign: "left",
-                maxWidth: 190,
+                color: "text.primary",
+                px: 0.5,
+                minWidth: 0,
+                "& .MuiButton-startIcon": { mr: { xs: 0, sm: 1 } },
               }}
             >
+              <Box component="span" display={{ xs: "none", sm: "inline" }}>
+                Back to workspace
+              </Box>
+            </Button>
+          ) : (
+            desktop && (
+              <Stack
+                component="nav"
+                aria-label="Main navigation"
+                direction="row"
+                sx={{ height: "100%", gap: rail ? 1 : 2.5 }}
+              >
+                {workspace.map(({ label, path, Icon }) => (
+                  <Tooltip key={path} title={rail ? label : ""}>
+                    <ButtonBase
+                      component={Link}
+                      to={path}
+                      aria-label={label}
+                      aria-current={active === path ? "page" : undefined}
+                      sx={{
+                        px: rail ? 2 : 0.75,
+                        gap: 1,
+                        fontSize: 15,
+                        fontWeight: 580,
+                        color: "text.secondary",
+                        borderBottom: "3px solid transparent",
+                        pt: "3px",
+                        "&:hover": { color: "primary.main" },
+                        "&[aria-current]": {
+                          color: "primary.main",
+                          borderColor: "primary.main",
+                        },
+                        "&.Mui-focusVisible": { outlineOffset: -3 },
+                      }}
+                    >
+                      <Icon sx={{ fontSize: 21 }} />
+                      {!rail && label}
+                    </ButtonBase>
+                  </Tooltip>
+                ))}
+              </Stack>
+            )
+          )}
+          <Stack
+            direction="row"
+            alignItems="center"
+            justifyContent="flex-end"
+            gap={{ xs: 0.25, sm: 1.5 }}
+            sx={{ flex: desktop ? 1 : undefined, minWidth: 0 }}
+          >
+            <ColorModeButton />
+            <Divider
+              orientation="vertical"
+              sx={{ height: 24, display: { xs: "none", sm: "block" } }}
+            />
+            <ButtonBase
+              aria-label="Profile menu"
+              aria-haspopup="menu"
+              aria-expanded={Boolean(anchor)}
+              onClick={(event) => setAnchor(event.currentTarget)}
+              sx={{
+                p: 0.5,
+                gap: 1.25,
+                borderRadius: 1.5,
+                minWidth: 0,
+                "&:hover": { bgcolor: "action.hover" },
+              }}
+            >
+              <Avatar
+                sx={{
+                  width: 34,
+                  height: 34,
+                  bgcolor: "primary.main",
+                  color: "primary.contrastText",
+                  fontSize: 14,
+                  fontWeight: 650,
+                }}
+              >
+                {(user?.full_name || user?.email || "U")
+                  .charAt(0)
+                  .toUpperCase()}
+              </Avatar>
               <Typography
-                component="span"
-                display="block"
                 noWrap
                 variant="body2"
-                fontWeight={610}
+                fontWeight={600}
                 color="text.primary"
+                sx={{ maxWidth: 165, display: { xs: "none", sm: "block" } }}
               >
-                {user?.full_name || user?.email}
+                {user?.full_name || "My account"}
               </Typography>
-              <Typography component="span" display="block" variant="caption">
+              <ExpandMore
+                sx={{ display: { xs: "none", sm: "block" }, fontSize: 18 }}
+              />
+            </ButtonBase>
+          </Stack>
+          <Menu
+            anchorEl={anchor}
+            open={Boolean(anchor)}
+            onClose={closeMenu}
+            anchorOrigin={{ vertical: "bottom", horizontal: "right" }}
+            transformOrigin={{ vertical: "top", horizontal: "right" }}
+          >
+            <Box sx={{ px: 2, py: 1, maxWidth: 280 }}>
+              <Typography variant="body2" noWrap>
+                {user?.email}
+              </Typography>
+              <Typography variant="caption" color="text.secondary">
                 {user?.role}
               </Typography>
             </Box>
-            <ExpandMore
-              sx={{ display: { xs: "none", sm: "block" }, fontSize: 18 }}
-            />
-          </ButtonBase>
-
-          <Menu
-            anchorEl={anchorEl}
-            open={Boolean(anchorEl)}
-            onClose={handleProfileMenuClose}
-          >
-            <MenuItem disabled>
-              <Typography variant="body2">{user?.email}</Typography>
-            </MenuItem>
-            <MenuItem disabled>
-              <Typography variant="caption" color="text.secondary">
-                Role: {user?.role}
-              </Typography>
-            </MenuItem>
             <Divider />
-            <MenuItem onClick={handleLogout}>
+            {!managing && tools.length > 0 && (
+              <MenuItem component={Link} to={tools[0].path} onClick={closeMenu}>
+                <ListItemIcon>
+                  <AdminPanelSettingsOutlined fontSize="small" />
+                </ListItemIcon>
+                {area}
+              </MenuItem>
+            )}
+            {desktop && !managing && (
+              <MenuItem
+                onClick={() => {
+                  toggleCompact();
+                  closeMenu();
+                }}
+              >
+                <ListItemIcon>
+                  <MenuOpen fontSize="small" />
+                </ListItemIcon>
+                {compact ? "Expand navigation" : "Compact navigation"}
+              </MenuItem>
+            )}
+            <MenuItem onClick={signOut}>
               <ListItemIcon>
-                <LogoutIcon fontSize="small" />
+                <Logout fontSize="small" />
               </ListItemIcon>
               Logout
             </MenuItem>
           </Menu>
         </Toolbar>
       </AppBar>
-
-      <Drawer
-        variant={desktop ? "permanent" : "temporary"}
-        open={desktop || mobileOpen}
-        onClose={() => setMobileOpen(false)}
-        PaperProps={{ component: "nav", "aria-label": "Main navigation" }}
-        sx={{
-          width: { md: drawerWidth },
-          flexShrink: 0,
-          "& .MuiDrawer-paper": {
-            width: drawerWidth,
-            borderRight: 1,
-            borderColor: "divider",
-          },
-        }}
-      >
-        {drawer}
-      </Drawer>
-
+      {(managing || !desktop) && (
+        <Drawer
+          variant={desktop ? "permanent" : "temporary"}
+          open={desktop || mobileOpen}
+          onClose={() => setMobileOpen(false)}
+          PaperProps={{ component: "nav", "aria-label": "Main navigation" }}
+          sx={{
+            width: { md: drawerWidth },
+            flexShrink: 0,
+            "& .MuiDrawer-paper": {
+              width: drawerWidth,
+              top: desktop ? 64 : 0,
+              height: desktop ? "calc(100% - 64px)" : "100%",
+              p: 1.25,
+              borderRight: 1,
+              borderColor: "divider",
+            },
+          }}
+        >
+          <Stack
+            direction="row"
+            alignItems="center"
+            justifyContent={rail ? "center" : "space-between"}
+            sx={{ pl: rail ? 0 : 1.5, height: 56, flexShrink: 0, mb: 1 }}
+          >
+            {!rail && (
+              <Typography variant="h5">
+                {managing ? area : "Workspace"}
+              </Typography>
+            )}
+            {desktop && (
+              <IconButton
+                aria-label={rail ? "Expand sidebar" : "Collapse sidebar"}
+                aria-expanded={!rail}
+                onClick={toggleCompact}
+              >
+                <MenuOpen
+                  sx={{ transform: rail ? "rotate(180deg)" : undefined }}
+                />
+              </IconButton>
+            )}
+          </Stack>
+          {(managing ? tools : workspace).map(({ label, path, Icon }) => (
+            <Tooltip key={path} title={rail ? label : ""} placement="right">
+              <ListItemButton
+                component={Link}
+                to={path}
+                aria-label={label}
+                selected={path === active}
+                aria-current={path === active ? "page" : undefined}
+                onClick={() => setMobileOpen(false)}
+                sx={{
+                  flexGrow: 0,
+                  mx: 0,
+                  minHeight: 46,
+                  gap: 1.5,
+                  px: rail ? 0 : 1.5,
+                  justifyContent: rail ? "center" : "start",
+                  fontWeight: 540,
+                }}
+              >
+                <Icon sx={{ fontSize: 21 }} />
+                {!rail && label}
+              </ListItemButton>
+            </Tooltip>
+          ))}
+          <Box
+            sx={{ mt: "auto", p: 1.25, display: { xs: "flex", md: "none" } }}
+          >
+            <SharedOxygen compact iconOnly={rail} />
+          </Box>
+        </Drawer>
+      )}
       <Box
         component="main"
         sx={{
-          flexGrow: 1,
-          p: { xs: 2, md: 3 },
+          flex: 1,
           minWidth: 0,
-          width: { md: `calc(100% - ${drawerWidth}px)` },
           mt: 8,
-          bgcolor: "background.default",
+          p: pathname === "/dashboard" ? 0 : { xs: 2, md: 3 },
         }}
       >
         <Outlet />
       </Box>
     </Box>
   );
-};
-
-export default MainLayout;
+}

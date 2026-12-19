@@ -1,9 +1,9 @@
 /**
  * inDoc Enterprise-Grade Production Validation E2E Test
- * 
+ *
  * This comprehensive test validates all tier-1, tier-2, security, and compliance features.
  * It simulates a complete user journey from registration to document processing to chat.
- * 
+ *
  * Test Coverage:
  * - Authentication & Security (Login, Register, MFA, Token Management)
  * - Role-Based Access Control (RBAC)
@@ -51,7 +51,7 @@ const TEST_CONFIG = {
 // Utility Functions
 async function registerUser(page: Page, userConfig: typeof TEST_CONFIG.adminUser) {
   await page.goto('/register', { waitUntil: 'domcontentloaded' });
-  
+
   // Wait for form to render
   await page.waitForTimeout(2000);
 
@@ -61,7 +61,7 @@ async function registerUser(page: Page, userConfig: typeof TEST_CONFIG.adminUser
   await page.locator('input[name="full_name"]').fill(userConfig.fullName);
   await page.locator('input[name="password"]').fill(userConfig.password);
   await page.locator('input[name="confirmPassword"]').fill(userConfig.password);
-  
+
   // Select role if dropdown exists
   const roleSelect = page.locator('select[name="role"]');
   if (await roleSelect.count() > 0) {
@@ -70,7 +70,7 @@ async function registerUser(page: Page, userConfig: typeof TEST_CONFIG.adminUser
 
   // Click register button
   await page.locator('button[type="submit"]').click();
-  
+
   // Wait for redirect
   await page.waitForTimeout(3000);
   console.log(`✅ Registration attempt complete, current URL: ${page.url()}`);
@@ -141,24 +141,24 @@ async function loginUser(page: Page, email: string, password: string) {
   // Check current URL
   const currentUrl = page.url();
   console.log(`✅ Login attempt complete, current URL: ${currentUrl}`);
-  
+
   return currentUrl.includes('/dashboard');
 }
 
 async function logoutUser(page: Page) {
   // Click user menu/profile icon
   await page.getByRole('button', { name: /account|profile|user menu/i }).click();
-  
+
   // Click logout
   await page.getByRole('menuitem', { name: /logout|sign out/i }).click();
-  
+
   // Verify redirect to login
   await expect(page).toHaveURL(/\/login/, { timeout: 10000 });
 }
 
 async function uploadDocument(
-  page: Page, 
-  filename: string, 
+  page: Page,
+  filename: string,
   content: string
 ): Promise<string> {
   // Navigate to upload page
@@ -204,11 +204,11 @@ async function uploadDocument(
   // Extract document ID from response or navigate to documents page to get it
   await page.goto('/documents');
   await page.waitForTimeout(2000);
-  
+
   // Get the first document's ID (latest upload)
   const documentCard = page.locator('[data-testid="document-card"], .document-card, .MuiCard-root').first();
   await expect(documentCard).toBeVisible({ timeout: 10000 });
-  
+
   // Return a placeholder ID (in real scenario, extract from DOM or API response)
   return 'latest';
 }
@@ -229,25 +229,25 @@ async function navigateAllPages(page: Page, userRole: string) {
   for (const pageConfig of pagesToTest) {
     // Check if user has access to this page
     const hasAccess = pageConfig.roles.includes('all') || pageConfig.roles.includes(userRole);
-    
+
     if (hasAccess) {
       await test.step(`Navigate to ${pageConfig.name}`, async () => {
         await page.goto(pageConfig.path);
-        
+
         // Verify page loaded (look for heading or main content)
         const heading = page.getByRole('heading', { name: new RegExp(pageConfig.name, 'i') }).first();
         await expect(heading.or(page.locator('main'))).toBeVisible({ timeout: 10000 });
-        
+
         console.log(`✅ ${pageConfig.name} page loaded successfully`);
       });
     } else {
       await test.step(`Verify access denied to ${pageConfig.name}`, async () => {
         await page.goto(pageConfig.path);
-        
+
         // Should either redirect or show access denied
         await page.waitForTimeout(2000);
         const currentUrl = page.url();
-        
+
         // Either we're redirected away or we see an error
         expect(currentUrl === pageConfig.path || currentUrl.includes('/dashboard')).toBeTruthy();
         console.log(`✅ ${pageConfig.name} access control working (redirected or denied)`);
@@ -262,7 +262,7 @@ test.describe('inDoc Production Validation - Complete User Journey', () => {
 
   test('Complete Enterprise Feature Validation', async ({ page, context, request }) => {
     console.log('\n🚀 Starting inDoc Enterprise-Grade E2E Validation\n');
-    
+
     // Clear all cookies and storage to ensure clean state
     await context.clearCookies();
     await context.clearPermissions();
@@ -309,10 +309,7 @@ test.describe('inDoc Production Validation - Complete User Journey', () => {
       await test.step('1.3: Verify Dashboard Access', async () => {
         await page.goto('/dashboard', { waitUntil: 'domcontentloaded' });
         await page.waitForTimeout(2000);
-        // Accept either heading text or a reliable element on dashboard
-        const heading = page.getByRole('heading', { name: /dashboard/i });
-        const kpi = page.getByText(/key metrics/i);
-        await expect(heading.or(kpi)).toBeVisible({ timeout: 10000 });
+        await expect(page.getByRole('textbox', { name: 'Research objective' })).toBeVisible({ timeout: 10000 });
         console.log('✅ Dashboard accessible');
       });
 
@@ -416,7 +413,7 @@ test.describe('inDoc Production Validation - Complete User Journey', () => {
       await test.step('3.2: Check Document Processing Status', async () => {
         await page.goto('/document-processing');
         await expect(page.getByRole('heading', { name: /processing/i })).toBeVisible();
-        
+
         // Wait for document to appear in processing queue
         await page.waitForTimeout(3000);
         console.log('✅ Document processing page accessible');
@@ -426,7 +423,7 @@ test.describe('inDoc Production Validation - Complete User Journey', () => {
       await test.step('3.3: View Documents List', async () => {
         await page.goto('/documents');
         await expect(page.getByRole('heading', { name: /documents/i })).toBeVisible();
-        
+
         // Verify uploaded document appears
         const documentCard = page.locator('[data-testid="document-card"], .document-card, .MuiCard-root').first();
         await expect(documentCard).toBeVisible({ timeout: 10000 });
@@ -436,12 +433,12 @@ test.describe('inDoc Production Validation - Complete User Journey', () => {
       // Test 3.4: Search Documents
       await test.step('3.4: Test Hybrid Search', async () => {
         await page.goto('/documents');
-        
+
         const searchInput = page.getByPlaceholder(/search/i);
         if (await searchInput.isVisible({ timeout: 5000 }).catch(() => false)) {
           await searchInput.fill('test document');
           await page.waitForTimeout(2000);
-          
+
           // Verify search results
           const searchResults = page.locator('[data-testid="document-card"], .document-card, .MuiCard-root');
           await expect(searchResults.first()).toBeVisible({ timeout: 10000 });
@@ -470,10 +467,10 @@ test.describe('inDoc Production Validation - Complete User Journey', () => {
         const messageInput = page.getByPlaceholder(/message|ask|type/i);
         if (await messageInput.isVisible({ timeout: 5000 }).catch(() => false)) {
           await messageInput.fill('What information is in my documents?');
-          
+
           const sendButton = page.getByRole('button', { name: /send/i });
           await sendButton.click();
-          
+
           // Wait for response
           await page.waitForTimeout(5000);
           console.log('✅ Chat message sent and response received');
@@ -487,11 +484,11 @@ test.describe('inDoc Production Validation - Complete User Journey', () => {
         // Refresh page
         await page.reload();
         await page.waitForTimeout(2000);
-        
+
         // Check if conversation persists
         const conversationList = page.locator('[data-testid="conversation"], .conversation-item');
         const hasConversations = await conversationList.count() > 0;
-        
+
         if (hasConversations) {
           console.log('✅ Conversation history persisted');
         } else {
@@ -522,7 +519,7 @@ test.describe('inDoc Production Validation - Complete User Journey', () => {
       await test.step('5.3: View Audit Trail', async () => {
         await page.goto('/audit');
         await expect(page.getByRole('heading', { name: /audit/i })).toBeVisible();
-        
+
         // Verify audit logs exist
         await page.waitForTimeout(2000);
         const auditTable = page.locator('table, [data-testid="audit-table"]');
@@ -534,7 +531,7 @@ test.describe('inDoc Production Validation - Complete User Journey', () => {
       await test.step('5.4: Access User Management', async () => {
         await page.goto('/users');
         await expect(page.getByRole('heading', { name: /users|user management/i })).toBeVisible();
-        
+
         // Verify users list
         const usersList = page.locator('table, [data-testid="users-table"]');
         await expect(usersList.or(page.locator('main'))).toBeVisible({ timeout: 10000 });
@@ -563,10 +560,10 @@ test.describe('inDoc Production Validation - Complete User Journey', () => {
             logs.push(msg.text());
           }
         });
-        
+
         await page.goto('/dashboard');
         await page.waitForTimeout(2000);
-        
+
         // Some errors might be acceptable (e.g., network timeouts in test env)
         if (logs.length > 0) {
           console.log(`⚠️  Found ${logs.length} console errors (review if critical)`);
@@ -590,4 +587,3 @@ test.describe('inDoc Production Validation - Complete User Journey', () => {
     });
   });
 });
-

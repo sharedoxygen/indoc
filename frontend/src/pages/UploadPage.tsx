@@ -1,6 +1,4 @@
-import React, { useState, useCallback, useEffect, useRef } from 'react'
-import { useSelector } from 'react-redux'
-import type { RootState } from '../store'
+import React, { useState, useCallback, useEffect, useRef } from "react";
 import {
   Box,
   Paper,
@@ -9,10 +7,6 @@ import {
   TextField,
   Chip,
   Alert,
-  List,
-  ListItem,
-  ListItemText,
-  ListItemIcon,
   IconButton,
   Dialog,
   DialogTitle,
@@ -22,899 +16,669 @@ import {
   Accordion,
   AccordionSummary,
   AccordionDetails,
-} from '@mui/material'
-import { ExpandMore as ExpandMoreIcon } from '@mui/icons-material'
-import { motion } from 'framer-motion'
-import { ArcMeter } from '../components/instruments'
+} from "@mui/material";
 import {
   CloudUpload as UploadIcon,
-  InsertDriveFile as FileIcon,
-  CheckCircle as SuccessIcon,
-  Error as ErrorIcon,
   Delete as DeleteIcon,
   Close as CloseIcon,
-  ContentCopy as DuplicateIcon,
+  ExpandMore as ExpandMoreIcon,
   Refresh as RetryIcon,
-  Info as InfoIcon,
-} from '@mui/icons-material'
-import { useDropzone } from 'react-dropzone'
-import { useUploadDocumentMutation } from '../store/api'
-import { useAppDispatch } from '../hooks/redux'
-import { showNotification } from '../store/slices/uiSlice'
-import { useSnackbar } from 'notistack'
-import { useNavigate } from 'react-router-dom'
-import { useProcessingWebSocket } from '../hooks/useProcessingWebSocket'
-import { useDocumentProcessing } from '../hooks/useDocumentProcessing'
-import DocumentProcessingProgress from '../components/DocumentProcessingProgress'
+  InfoOutlined as InfoIcon,
+} from "@mui/icons-material";
+import axios from "axios";
+import {
+  useDropzone,
+  type FileRejection,
+  type FileWithPath,
+} from "react-dropzone";
+import { useSnackbar } from "notistack";
+import { useNavigate } from "react-router-dom";
+import {
+  useProcessingWebSocket,
+  type ProcessingUpdate,
+} from "../hooks/useProcessingWebSocket";
+import { PrecisionDial } from "../components/instruments";
+import DocumentProcessingProgress, {
+  scanStatus,
+  type UploadResult,
+} from "../components/DocumentProcessingProgress";
 
-interface UploadFile {
-  file: File
-  id: string
-  status: 'pending' | 'uploading' | 'success' | 'error' | 'duplicate'
-  progress: number
-  error?: string
-  response?: any
-  relativePath?: string
-  processingSteps?: {
-    upload?: { status: string; progress?: number; message?: string };
-    virus_scan?: { status: string; progress?: number; message?: string };
-    text_extraction?: { status: string; progress?: number; message?: string };
-    elasticsearch_indexing?: { status: string; progress?: number; message?: string };
-    qdrant_vector_index?: { status: string; progress?: number; message?: string };
+interface UploadFile extends UploadResult {
+  file: File;
+  id: string;
+  relativePath?: string;
+}
+
+interface UploadResponse {
+  filename?: string;
+  uuid?: string;
+  document_uuid?: string;
+  document_id?: string;
+  existing_document?: { uuid?: string };
+  status?: string;
+  virus_scan_status?: string;
+  error?: unknown;
+}
+
+const INDEXABLE_EXTENSIONS = new Set([
+  "pdf",
+  "docx",
+  "xlsx",
+  "pptx",
+  "txt",
+  "html",
+  "htm",
+  "xml",
+  "json",
+  "eml",
+  "png",
+  "jpg",
+  "jpeg",
+  "tiff",
+  "tif",
+]);
+const MAX_FILE_SIZE = 100 * 1024 * 1024;
+
+function isIndexableFile(file: File): boolean {
+  const i = file.name.lastIndexOf(".");
+  return (
+    i >= 0 && INDEXABLE_EXTENSIONS.has(file.name.slice(i + 1).toLowerCase())
+  );
+}
+
+function documentId(value: unknown) {
+  return typeof value === "string" && /^[a-zA-Z0-9_-]+$/.test(value)
+    ? value
+    : undefined;
+}
+
+function uploadError(reason: unknown, count = 1): UploadResult {
+  const status = axios.isAxiosError(reason)
+    ? reason.response?.status
+    : undefined;
+  let note = "Could not confirm the upload. Check Documents before retrying.";
+  if (status === 401) note = "Sign in again to upload files.";
+  else if (status === 403) note = "You do not have permission to upload files.";
+  else if (status === 413)
+    note =
+      count > 1 ? "Upload fewer files at a time." : "Choose a smaller file.";
+  else if (status === 400 && count > 100)
+    note = "Select up to 100 files at a time.";
+  else if (status === 400 || status === 422)
+    note = "Check the file and document details, then try again.";
+  else if (status === 429) note = "Wait a moment before trying again.";
+  else if (reason === "Empty file")
+    note = "This file is empty. Choose a file with content.";
+  else if (reason === "File read failed" || reason === "Invalid file")
+    note = "Check that the file opens, then try again.";
+  else if (reason === "Invalid file type" || reason === "Unsupported file type")
+    note = "Choose a supported file type.";
+  else if (reason === "Storage failed")
+    note = "Could not save the file. Try again later.";
+  return { status: "error", note };
+}
+
+// A successful HTTP response can still describe a rejected file or a saved file that could not start processing.
+function uploadResult(
+  data: UploadResponse | undefined,
+  bulk: boolean,
+): UploadResult {
+  if (!data) return uploadError(undefined);
+  if (data.status === "duplicate" || data.error === "Duplicate file") {
+    return {
+      status: "duplicate",
+      documentId: documentId(
+        data.existing_document?.uuid ?? data.document_uuid,
+      ),
+    };
+  }
+  if (data.status === "skipped") return { status: "skipped" };
+  if (data.error === "Processing queue failed" && data.status === "uploaded") {
+    return {
+      status: "success",
+      documentId: documentId(data.document_id),
+      note: "File saved, but processing could not start. Contact support if it stays queued.",
+    };
+  }
+  const id = documentId(data.document_uuid ?? data.uuid);
+  if (data.error || data.status === "failed" || data.status === "error")
+    return uploadError(data.error);
+  if (bulk ? data.status !== "success" : !id || data.status !== "uploaded")
+    return uploadError(undefined);
+  return {
+    status: "success",
+    documentId: id,
+    documentStatus: bulk ? "pending" : data.status,
+    scanStatus: data.virus_scan_status,
   };
 }
 
-/** Extensions inDoc can extract + index for search / Research Desk. Zip is not included — use the dedicated zip upload if you want archives expanded. */
-const INDEXABLE_EXTENSIONS = new Set([
-  'pdf',
-  'docx',
-  'xlsx',
-  'pptx',
-  'txt',
-  'html',
-  'htm',
-  'xml',
-  'json',
-  'eml',
-  'png',
-  'jpg',
-  'jpeg',
-  'tiff',
-  'tif',
-])
-
-function fileExtension(name: string): string {
-  const i = name.lastIndexOf('.')
-  if (i < 0) return ''
-  return name.slice(i + 1).toLowerCase()
-}
-
-function isIndexableFile(file: File): boolean {
-  return INDEXABLE_EXTENSIONS.has(fileExtension(file.name))
-}
-
-function partitionIndexableFiles(incoming: File[]): { accepted: File[]; skipped: File[] } {
-  const accepted: File[] = []
-  const skipped: File[] = []
-  for (const f of incoming) {
-    if (isIndexableFile(f)) accepted.push(f)
-    else skipped.push(f)
-  }
-  return { accepted, skipped }
-}
-
 const UploadPage: React.FC = () => {
-  const dispatch = useAppDispatch()
-  const { enqueueSnackbar } = useSnackbar()
-  const navigate = useNavigate()
-  const [uploadDocument] = useUploadDocumentMutation()
-  const [files, setFiles] = useState<UploadFile[]>([])
+  const { enqueueSnackbar } = useSnackbar();
+  const navigate = useNavigate();
+  const [files, setFiles] = useState<UploadFile[]>([]);
   const [metadata, setMetadata] = useState({
-    title: '',
-    description: '',
-    tags: '',
-    documentSetId: '',
-  })
-  const [showResultModal, setShowResultModal] = useState(false)
-  const [showProcessingModal, setShowProcessingModal] = useState(false)
-  const [selectedResult, setSelectedResult] = useState<any>(null)
-  const [showProcessingProgress, setShowProcessingProgress] = useState(false)
-  const [shouldAutoUpload, setShouldAutoUpload] = useState(false)
-  const uploadingLock = useRef(false)
+    title: "",
+    description: "",
+    tags: "",
+    documentSetId: "",
+  });
+  const [showProcessingModal, setShowProcessingModal] = useState(false);
+  const [selectedId, setSelectedId] = useState<string>();
+  const selectedResult = files.find((f) => f.id === selectedId);
+  const selectedScan = selectedResult?.scanStatus
+    ? scanStatus(selectedResult.scanStatus)
+    : undefined;
+  const [transferPercent, setTransferPercent] = useState<number | null>(null);
+  const [shouldAutoUpload, setShouldAutoUpload] = useState(false);
+  const uploadingLock = useRef(false);
 
-  // WebSocket for real-time processing updates
-  const handleProcessingUpdate = useCallback((update: any) => {
-    console.log('📨 Processing update received:', update);
+  const handleProcessingUpdate = useCallback(
+    (update: ProcessingUpdate & { success?: boolean }) => {
+      if (!update?.documentId) return;
+      const { type, step, status } = update;
+      if (type === "processing_update") {
+        if (
+          step !== "virus_scan" &&
+          step !== "text_extraction" &&
+          step !== "elasticsearch_indexing" &&
+          step !== "qdrant_vector_index"
+        )
+          return;
+        if (
+          status !== "processing" &&
+          status !== "completed" &&
+          status !== "failed"
+        )
+          return;
+      } else if (
+        type !== "processing_started" &&
+        !(
+          type === "processing_completed" && typeof update.success === "boolean"
+        )
+      ) {
+        return;
+      }
 
-    if (update.type === 'processing_update') {
-      setFiles(prev => prev.map(f => {
-        // Match by document UUID
-        const matchesDoc = f.response?.document_uuid === update.documentId;
-        if (matchesDoc) {
-          console.log('✅ Updating file:', f.file.name, 'Step:', update.step, 'Status:', update.status);
-        }
-        if (!matchesDoc) return f;
+      setFiles((prev) =>
+        prev.map((f) => {
+          if (f.status !== "success" || f.documentId !== update.documentId)
+            return f;
+          if (type === "processing_completed") {
+            return {
+              ...f,
+              documentStatus: update.success ? "processed" : "failed",
+              steps: undefined,
+              note: undefined,
+            };
+          }
+          if (type === "processing_started") {
+            return {
+              ...f,
+              documentStatus: "processing",
+              steps: undefined,
+              note: undefined,
+            };
+          }
+          // Worker progress numbers are stage markers, not measurements. A finished check is not a clean verdict.
+          return {
+            ...f,
+            documentStatus: "processing",
+            note: undefined,
+            scanStatus: step === "virus_scan" ? undefined : f.scanStatus,
+            steps: { ...f.steps, [step]: status },
+          };
+        }),
+      );
+    },
+    [],
+  );
+  useProcessingWebSocket(handleProcessingUpdate);
 
-        return {
-          ...f,
-          processingSteps: {
-            ...f.processingSteps,
-            [update.step]: {
-              status: update.status,
-              progress: update.progress,
-              message: update.message,
-              details: update.details,
-              errorMessage: update.errorMessage,
-            },
-          },
-        };
+  const onDrop = useCallback(
+    (incoming: FileWithPath[], rejected: FileRejection[] = []) => {
+      const accepted: FileWithPath[] = [];
+      const skipped: File[] = rejected.map((item) => item.file);
+      for (const file of incoming) {
+        if (isIndexableFile(file) && file.size <= MAX_FILE_SIZE)
+          accepted.push(file);
+        else skipped.push(file);
+      }
+      if (skipped.length > 0) {
+        const samples = skipped
+          .slice(0, 3)
+          .map((f) => f.name)
+          .join(", ");
+        const more = skipped.length > 3 ? ` (+${skipped.length - 3} more)` : "";
+        enqueueSnackbar(
+          `Skipped ${skipped.length} unsupported or oversized file${skipped.length === 1 ? "" : "s"}: ${samples}${more}. Choose a supported format up to 100 MB.`,
+          { variant: "warning", autoHideDuration: 6000 },
+        );
+      }
+      if (accepted.length === 0) return;
+      const newFiles = accepted.map((file) => ({
+        file,
+        id: Math.random().toString(36).slice(2, 11),
+        status: "pending" as const,
+        relativePath:
+          file.webkitRelativePath ||
+          file.path?.replace(/^\/+/, "") ||
+          undefined,
       }));
-    }
-  }, []);
+      setFiles((prev) => [...prev, ...newFiles]);
+      setShouldAutoUpload(true);
+    },
+    [enqueueSnackbar],
+  );
 
-  const { isConnected: wsConnected } = useProcessingWebSocket(handleProcessingUpdate);
-  const { addDocumentToProcessing } = useDocumentProcessing();
-
-
-  const onDrop = useCallback((acceptedFiles: any[]) => {
-    const { accepted, skipped } = partitionIndexableFiles(acceptedFiles as File[])
-    if (skipped.length > 0) {
-      const samples = skipped
-        .slice(0, 3)
-        .map((f) => f.name)
-        .join(', ')
-      const more = skipped.length > 3 ? ` (+${skipped.length - 3} more)` : ''
-      enqueueSnackbar(
-        `Skipped ${skipped.length} non-indexable file${skipped.length === 1 ? '' : 's'} (e.g. zip/source): ${samples}${more}`,
-        { variant: 'info', autoHideDuration: 6000 }
-      )
-    }
-    if (accepted.length === 0) {
-      enqueueSnackbar('No indexable documents found in that selection.', { variant: 'warning' })
-      return
-    }
-    const newFiles = accepted.map((file: any) => ({
-      file,
-      id: Math.random().toString(36).substr(2, 9),
-      status: 'pending' as const,
-      progress: 0,
-      relativePath: (file as any).path || (file as any).webkitRelativePath || undefined,
-    }))
-    setFiles((prev) => [...prev, ...newFiles])
-    // Zero-friction: auto-start upload after drop
-    setShouldAutoUpload(true)
-  }, [enqueueSnackbar])
-
-  const { getRootProps, getInputProps, isDragActive, open: openFileDialog } = useDropzone({
+  const {
+    getRootProps,
+    getInputProps,
+    isDragActive,
+    open: openFileDialog,
+  } = useDropzone({
     onDrop,
     accept: {
-      'application/pdf': ['.pdf'],
-      'application/vnd.openxmlformats-officedocument.wordprocessingml.document': ['.docx'],
-      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': ['.xlsx'],
-      'application/vnd.openxmlformats-officedocument.presentationml.presentation': ['.pptx'],
-      'text/plain': ['.txt'],
-      'text/html': ['.html'],
-      'text/xml': ['.xml'],
-      'application/json': ['.json'],
-      'message/rfc822': ['.eml'],
-      'image/png': ['.png'],
-      'image/jpeg': ['.jpg', '.jpeg'],
-      'image/tiff': ['.tiff'],
+      "application/pdf": [".pdf"],
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document":
+        [".docx"],
+      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": [
+        ".xlsx",
+      ],
+      "application/vnd.openxmlformats-officedocument.presentationml.presentation":
+        [".pptx"],
+      "text/plain": [".txt"],
+      "text/html": [".html", ".htm"],
+      "text/xml": [".xml"],
+      "application/json": [".json"],
+      "message/rfc822": [".eml"],
+      "image/png": [".png"],
+      "image/jpeg": [".jpg", ".jpeg"],
+      "image/tiff": [".tiff", ".tif"],
     },
-    maxSize: 100 * 1024 * 1024, // 100MB
-  })
+    maxSize: MAX_FILE_SIZE,
+  });
 
   const handleFolderSelect = () => {
-    // Programmatically open directory picker via a hidden input appended to DOM
-    const input = document.createElement('input') as HTMLInputElement & { webkitdirectory?: boolean }
-    input.type = 'file'
-    input.style.display = 'none'
-    input.multiple = true
-    input.setAttribute('directory', '')
-    input.setAttribute('webkitdirectory', '')
-      ; (input as any).webkitdirectory = true
-    document.body.appendChild(input)
-    input.onchange = (e: any) => {
-      try {
-        const fileList: FileList = e.target.files
-        const arr: any[] = []
-        for (let i = 0; i < fileList.length; i += 1) {
-          const f: any = fileList[i]
-          arr.push(f)
-        }
-        onDrop(arr)
-      } finally {
-        // Clean up the temporary input
-        document.body.removeChild(input)
-      }
-    }
-    input.click()
-  }
+    const input = document.createElement("input");
+    input.type = "file";
+    input.style.display = "none";
+    input.multiple = true;
+    input.setAttribute("directory", "");
+    input.setAttribute("webkitdirectory", "");
+    document.body.appendChild(input);
+    input.onchange = () => {
+      onDrop(Array.from(input.files || []));
+      input.remove();
+    };
+    input.oncancel = () => input.remove();
+    input.click();
+  };
 
-  const handleUpload = async () => {
-    const pendingFiles = files.filter((f) => f.status === 'pending')
-
-    // Initialize processing steps for all files before upload
-    setFiles((prev) =>
-      prev.map((f) =>
-        pendingFiles.find(pf => pf.id === f.id)
-          ? {
-              ...f,
-              status: 'uploading' as const,
-              progress: 0,
-              processingSteps: {
-                upload: { status: 'processing', progress: 0, message: 'Starting upload...' },
-                virusScan: { status: 'pending', progress: 0 },
-                extraction: { status: 'pending', progress: 0 },
-                elasticsearch: { status: 'pending', progress: 0 },
-                qdrant: { status: 'pending', progress: 0 },
-              }
-            }
-          : f
-      )
-    )
-
-    // Show processing modal immediately when upload is submitted
-    console.log('📊 Opening processing modal at upload start')
-    setShowProcessingModal(true)
-
-    // Check if this is a folder upload (files have relativePath)
-    const isFolderUpload = pendingFiles.some(f => f.relativePath)
-
-    if (isFolderUpload) {
-      await handleBulkUpload(pendingFiles)
-    } else {
-      await handleSingleFileUpload(pendingFiles)
-    }
-  }
-
-  const handleBulkUpload = async (pendingFiles: UploadFile[]) => {
-    // Mark all as uploading
-    setFiles((prev) =>
-      prev.map((f) =>
-        pendingFiles.find(pf => pf.id === f.id)
-          ? { ...f, status: 'uploading', progress: 10 }
-          : f
-      )
-    )
-
-    try {
-      const formData = new FormData()
-
-      // Add all files to the form data
-      pendingFiles.forEach((uploadFile) => {
-        formData.append('files', uploadFile.file)
-      })
-
-      // Add folder structure mapping as JSON
-      const folderMapping: Record<string, string> = {}
-      pendingFiles.forEach((uploadFile, idx) => {
-        if (uploadFile.relativePath) {
-          folderMapping[uploadFile.file.name] = uploadFile.relativePath
-        }
-      })
-      formData.append('folder_mapping', JSON.stringify(folderMapping))
-
-      // Auto title from first filename stem when user left title blank
+  const postUpload = useCallback(
+    async <T,>(url: string, formData: FormData, firstFile: File) => {
       const autoTitle =
-        metadata.title ||
-        (pendingFiles[0]?.file.name || '').replace(/\.[^.]+$/, '')
-      if (autoTitle) formData.append('title', autoTitle)
-      if (metadata.description) formData.append('description', metadata.description)
-      if (metadata.tags) formData.append('tags', metadata.tags)
-      if (metadata.documentSetId) formData.append('document_set_id', metadata.documentSetId)
-
-      console.log('🚀 Starting bulk upload for', pendingFiles.length, 'files')
-
-      const token = localStorage.getItem('token')
-      console.log('📡 Token available:', !!token)
-
-      const response = await fetch('/api/v1/files/upload/bulk', {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${token}`,
-          'Accept': 'application/json'
-        },
-        body: formData
-      })
-
-      console.log('📊 Response status:', response.status, response.statusText)
-
-      if (!response.ok) {
-        const errorText = await response.text()
-        console.error('❌ Response error:', errorText)
-        throw new Error(`Upload failed: ${response.statusText} - ${errorText}`)
-      }
-
-      const result = await response.json()
-      console.log('✅ Bulk upload response:', result)
-
-      // Update all files based on result
-      setFiles((prev) => {
-        const updated = prev.map((f) => {
-          const uploadFile = pendingFiles.find(pf => pf.id === f.id)
-          if (!uploadFile) return f
-
-          const resultFile = result.files?.find((rf: any) =>
-            rf.filename === uploadFile.file.name
-          )
-
-          if (resultFile) {
-            if (resultFile.status === 'success') {
-              const updatedFile = {
-                ...f,
-                status: 'success' as const,
-                progress: 100,
-                response: resultFile,
-                processingSteps: {
-                  upload: { status: 'completed', progress: 100, message: 'Uploaded' },
-                  text_extraction: { status: 'processing', progress: 50, message: 'Extracting text...' },
-                  elasticsearch_indexing: { status: 'pending', progress: 0 },
-                  qdrant_vector_index: { status: 'pending', progress: 0 },
-                }
-              };
-              console.log('✅ Setting processingSteps for:', f.file.name, updatedFile.processingSteps);
-              return updatedFile;
-            } else if (resultFile.status === 'duplicate') {
-              return {
-                ...f,
-                status: 'duplicate' as const,
-                progress: 100,
-                error: 'Already in system',
-                response: resultFile
-              }
-            } else if (resultFile.status === 'skipped') {
-              return {
-                ...f,
-                status: 'error' as const,
-                progress: 0,
-                error: resultFile.error || 'Skipped (non-indexable)',
-                response: resultFile
-              }
-            } else if (resultFile.status === 'failed') {
-              return {
-                ...f,
-                status: 'error' as const,
-                progress: 0,
-                error: resultFile.error || 'Upload failed',
-                response: resultFile
-              }
-            }
-          }
-
-          return { ...f, status: 'success' as const, progress: 100 }
-        });
-
-        console.log('📦 Updated files state:', updated.map(f => ({
-          name: f.file.name,
-          status: f.status,
-          hasProcessingSteps: !!f.processingSteps
-        })));
-
-        return updated;
-      })
-
-      // Show detailed feedback
-      const {
-        successful_uploads = 0,
-        skipped_duplicates = 0,
-        skipped_non_indexable = 0,
-        failed_uploads = 0,
-      } = result
-
-      if (successful_uploads > 0) {
-        enqueueSnackbar(
-          `Successfully uploaded ${successful_uploads} file${successful_uploads !== 1 ? 's' : ''}`,
-          { variant: 'success', autoHideDuration: 3000 }
-        )
-      }
-
-      if (skipped_non_indexable > 0) {
-        enqueueSnackbar(
-          `Skipped ${skipped_non_indexable} non-indexable file${skipped_non_indexable !== 1 ? 's' : ''} (zip/source/etc.)`,
-          { variant: 'info', autoHideDuration: 5000 }
-        )
-      }
-
-      if (skipped_duplicates > 0) {
-        enqueueSnackbar(
-          `Skipped ${skipped_duplicates} duplicate file${skipped_duplicates !== 1 ? 's' : ''}`,
-          { variant: 'info', autoHideDuration: 4000 }
-        )
-      }
-
-      if (failed_uploads > 0) {
-        // Show detailed error information
-        const errorDetails = result.errors?.map((err: any) =>
-          `${err.filename}: ${err.error}`
-        ).join('\n') || 'Unknown errors'
-
-        console.error('Upload failures:', result.errors)
-
-        enqueueSnackbar(
-          `Failed to upload ${failed_uploads} file${failed_uploads !== 1 ? 's' : ''}. Review details below and use Retry button.`,
-          { variant: 'error', autoHideDuration: 8000 }
-        )
-
-        // Log detailed errors to console for debugging
-        console.error('❌ Upload Failures:\n', errorDetails)
-      }
-
-      // Show success message with link to documents
-      if (successful_uploads > 0) {
-        enqueueSnackbar(
-          `✅ ${successful_uploads} file${successful_uploads !== 1 ? 's' : ''} uploaded successfully. Click Documents to view them.`,
-          {
-            variant: 'success',
-            autoHideDuration: 10000,
-            action: (key) => (
-              <Button size="small" color="inherit" onClick={() => navigate('/documents')}>
-                View Documents
-              </Button>
-            )
-          }
-        )
-      }
-
-    } catch (error: any) {
-      console.error('❌ Bulk upload error:', error)
-
-      // Mark all as failed
-      setFiles((prev) =>
-        prev.map((f) =>
-          pendingFiles.find(pf => pf.id === f.id)
-            ? { ...f, status: 'error', progress: 0, error: error.message || 'Bulk upload failed' }
-            : f
-        )
-      )
-
-      enqueueSnackbar(`Bulk upload failed: ${error.message}`, {
-        variant: 'error',
-        autoHideDuration: 6000
-      })
-    }
-  }
-
-  const handleSingleFileUpload = async (pendingFiles: UploadFile[]) => {
-    for (const uploadFile of pendingFiles) {
-      setFiles((prev) =>
-        prev.map((f) =>
-          f.id === uploadFile.id
-            ? { ...f, status: 'uploading', progress: 50 }
-            : f
-        )
-      )
-
-      const formData = new FormData()
-      formData.append('file', uploadFile.file)
-      const autoTitle = metadata.title || uploadFile.file.name.replace(/\.[^.]+$/, '')
-      if (autoTitle) formData.append('title', autoTitle)
-      if (metadata.description) formData.append('description', metadata.description)
-      if (metadata.tags) formData.append('tags', metadata.tags)
-      if (metadata.documentSetId) formData.append('document_set_id', metadata.documentSetId)
-      if (uploadFile.relativePath) formData.append('folder_path', uploadFile.relativePath)
+        metadata.title || firstFile.name.replace(/\.[^.]+$/, "");
+      if (autoTitle) formData.append("title", autoTitle);
+      if (metadata.description)
+        formData.append("description", metadata.description);
+      if (metadata.tags) formData.append("tags", metadata.tags);
+      if (metadata.documentSetId)
+        formData.append("document_set_id", metadata.documentSetId);
 
       try {
-        console.log('🚀 Starting upload for:', uploadFile.file.name)
-
-        // Use Vite proxy for consistent CORS handling
-        const token = localStorage.getItem('token')
-        const directResponse = await fetch('/api/v1/files/upload', {
-          method: 'POST',
+        const response = await axios.post<T>(url, formData, {
           headers: {
-            'Authorization': `Bearer ${token}`,
-            'Accept': 'application/json'
+            Authorization: `Bearer ${localStorage.getItem("token")}`,
+            Accept: "application/json",
           },
-          body: formData
-        })
-
-        if (!directResponse.ok) {
-          const errorText = await directResponse.text()
-          console.error('❌ Single upload error:', errorText)
-          throw new Error(`Upload failed: ${directResponse.statusText} - ${errorText}`)
-        }
-
-        const response = await directResponse.json()
-        console.log('✅ Upload response:', response)
-
-        // Handle duplicate file response explicitly
-        if (response?.error === 'Duplicate file' && response?.existing_document) {
-          const existing = response.existing_document
-
-          setFiles((prev) =>
-            prev.map((f) =>
-              f.id === uploadFile.id
-                ? {
-                  ...f,
-                  status: 'error',
-                  progress: 0,
-                  error: `Duplicate: already exists as "${existing.filename}" (${new Date(existing.uploaded_at).toLocaleString()})`,
-                }
-                : f
-            )
-          )
-
-          enqueueSnackbar(`Duplicate file: opening existing document`, {
-            variant: 'warning',
-            autoHideDuration: 4000,
-          })
-
-          // Navigate directly to the existing document viewer
-          navigate(`/document/${existing.uuid}`)
-          continue
-        }
-
-        setFiles((prev) =>
-          prev.map((f) =>
-            f.id === uploadFile.id
-              ? {
-                  ...f,
-                  status: 'success' as const,
-                  progress: 100,
-                  response,
-                  processingSteps: {
-                    upload: { status: 'completed', progress: 100, message: 'Upload complete' },
-                    virusScan: { status: 'processing', progress: 0, message: 'Scanning for viruses...' },
-                    extraction: { status: 'pending', progress: 0 },
-                    elasticsearch: { status: 'pending', progress: 0 },
-                    qdrant: { status: 'pending', progress: 0 },
-                  }
-                }
-              : f
-          )
-        )
-
-        // Add document to processing pipeline visualization
-        if (response.uuid) {
-          addDocumentToProcessing(
-            response.uuid,
-            uploadFile.file.name,
-            uploadFile.file.type || 'unknown',
-            uploadFile.file.size
-          )
-        }
-
-        enqueueSnackbar(`${uploadFile.file.name} uploaded successfully - processing started`, {
-          variant: 'success',
-          autoHideDuration: 3000
-        })
-
-        // Modal already opened at start of upload
-        console.log('✅ Upload complete, backend processing will update via WebSocket')
-      } catch (error: any) {
-        console.error('❌ Upload error:', error)
-        // Extract detailed error information from backend
-        const errorData = error.data || {}
-        const errorMessage = errorData.message || errorData.detail || 'Upload failed'
-        const errorDetails = errorData.details || ''
-        const fullError = errorDetails ? `${errorMessage}: ${errorDetails}` : errorMessage
-
-        setFiles((prev) =>
-          prev.map((f) =>
-            f.id === uploadFile.id
-              ? {
-                ...f,
-                status: 'error',
-                progress: 0,
-                error: fullError,
-              }
-              : f
-          )
-        )
-
-        enqueueSnackbar(`Failed to upload ${uploadFile.file.name}: ${errorMessage}`, {
-          variant: 'error',
-          autoHideDuration: 6000,
-          ...(errorDetails && {
-            title: 'Error Details',
-            description: errorDetails
-          })
-        })
+          onUploadProgress: ({ loaded, total, lengthComputable }) => {
+            // This measures the entire request, never a file inside a batch or the work after transfer.
+            setTransferPercent(
+              lengthComputable &&
+                total &&
+                Number.isFinite(total) &&
+                Number.isFinite(loaded) &&
+                loaded > 0 &&
+                loaded < total
+                ? Math.floor((loaded / total) * 100)
+                : null,
+            );
+          },
+        });
+        return response.data;
+      } finally {
+        setTransferPercent(null);
       }
+    },
+    [metadata],
+  );
+
+  const handleBulkUpload = useCallback(
+    async (pendingFiles: UploadFile[]) => {
+      const formData = new FormData();
+      const folderMapping: Record<string, string> = {};
+      pendingFiles.forEach(({ file, relativePath }) => {
+        formData.append("files", file);
+        if (relativePath) folderMapping[file.name] = relativePath;
+      });
+      formData.append("folder_mapping", JSON.stringify(folderMapping));
+      const ids = new Set(pendingFiles.map((f) => f.id));
+      setFiles((prev) =>
+        prev.map((f) => (ids.has(f.id) ? { ...f, status: "uploading" } : f)),
+      );
+
+      try {
+        const data = await postUpload<{ files: UploadResponse[] }>(
+          "/api/v1/files/upload/bulk",
+          formData,
+          pendingFiles[0].file,
+        );
+        const rows = Array.isArray(data?.files) ? data.files : [];
+        // The bulk endpoint returns one row per input, in order. Equal filenames can occur in different folders.
+        const results = new Map(
+          pendingFiles.map(({ id, file }, index) => {
+            const row = rows[index];
+            return [
+              id,
+              uploadResult(row?.filename === file.name ? row : undefined, true),
+            ];
+          }),
+        );
+        setFiles((prev) =>
+          prev.map((f) =>
+            results.has(f.id) ? { ...f, ...results.get(f.id) } : f,
+          ),
+        );
+
+        const outcomes = Array.from(results.values());
+        const count = (status: UploadResult["status"]) =>
+          outcomes.filter((result) => result.status === status).length;
+        const uploaded = count("success");
+        const duplicates = count("duplicate");
+        const skipped = count("skipped");
+        const failed = count("error");
+        const summary = [
+          uploaded && `${uploaded} uploaded`,
+          duplicates && `${duplicates} duplicate${duplicates === 1 ? "" : "s"}`,
+          skipped && `${skipped} skipped`,
+          failed && `${failed} ${failed === 1 ? "needs" : "need"} attention`,
+        ]
+          .filter(Boolean)
+          .join(" · ");
+        enqueueSnackbar(summary, {
+          variant: failed ? "warning" : uploaded ? "success" : "info",
+          autoHideDuration: 6000,
+          action: () => (
+            <Button
+              size="small"
+              color="inherit"
+              onClick={() => navigate("/documents")}
+            >
+              View Documents
+            </Button>
+          ),
+        });
+      } catch (error) {
+        const result = uploadError(error, pendingFiles.length);
+        setFiles((prev) =>
+          prev.map((f) => (ids.has(f.id) ? { ...f, ...result } : f)),
+        );
+        enqueueSnackbar(result.note, { variant: "error" });
+      }
+    },
+    [postUpload, enqueueSnackbar, navigate],
+  );
+
+  const handleSingleFileUpload = useCallback(
+    async (pendingFiles: UploadFile[]) => {
+      for (const { id, file, relativePath } of pendingFiles) {
+        setFiles((prev) =>
+          prev.map((f) => (f.id === id ? { ...f, status: "uploading" } : f)),
+        );
+        const formData = new FormData();
+        formData.append("file", file);
+        if (relativePath) formData.append("folder_path", relativePath);
+
+        let result: UploadResult;
+        try {
+          const data = await postUpload<UploadResponse>(
+            "/api/v1/files/upload",
+            formData,
+            file,
+          );
+          result = uploadResult(data, false);
+        } catch (error) {
+          result = uploadError(error);
+        }
+        setFiles((prev) =>
+          prev.map((f) => (f.id === id ? { ...f, ...result } : f)),
+        );
+
+        if (result.status === "duplicate" && result.documentId) {
+          enqueueSnackbar("Duplicate file. Opening the existing document.", {
+            variant: "info",
+          });
+          navigate(`/document/${result.documentId}`);
+        } else if (result.note) {
+          enqueueSnackbar(`${file.name}: ${result.note}`, {
+            variant: result.status === "error" ? "error" : "warning",
+          });
+        } else if (result.status === "success") {
+          enqueueSnackbar(`${file.name} uploaded.`, { variant: "success" });
+        }
+      }
+    },
+    [postUpload, enqueueSnackbar, navigate],
+  );
+
+  const handleUpload = useCallback(async () => {
+    const pendingFiles = files.filter((f) => f.status === "pending");
+    if (!pendingFiles.length || uploadingLock.current) return;
+    uploadingLock.current = true;
+    setShowProcessingModal(true);
+    try {
+      if (pendingFiles.some((f) => f.relativePath)) {
+        await handleBulkUpload(pendingFiles);
+      } else {
+        await handleSingleFileUpload(pendingFiles);
+      }
+    } finally {
+      uploadingLock.current = false;
     }
-  }
+  }, [files, handleBulkUpload, handleSingleFileUpload]);
 
   const handleRemoveFile = (id: string) => {
-    setFiles((prev) => prev.filter((f) => f.id !== id))
-  }
+    setFiles((prev) => prev.filter((f) => f.id !== id));
+  };
 
-  const handleViewResult = (result: any) => {
-    setSelectedResult(result)
-    setShowResultModal(true)
-  }
-
-  const getStatusIcon = (status: string) => {
-    switch (status) {
-      case 'success':
-        return <SuccessIcon color="success" />
-      case 'duplicate':
-        return <DuplicateIcon color="warning" />
-      case 'error':
-        return <ErrorIcon color="error" />
-      case 'uploading':
-        return <FileIcon color="primary" />
-      default:
-        return <FileIcon />
-    }
-  }
-
-  const getStatusChip = (uploadFile: UploadFile) => {
-    if (uploadFile.status === 'success') {
-      return <Chip label="Uploaded" color="success" size="small" sx={{ fontWeight: 600 }} />
-    } else if (uploadFile.status === 'duplicate') {
-      return <Chip label="Duplicate" color="warning" size="small" sx={{ fontWeight: 600 }} />
-    } else if (uploadFile.status === 'error') {
-      return <Chip label="Failed" color="error" size="small" sx={{ fontWeight: 600 }} />
-    } else if (uploadFile.status === 'uploading') {
-      return <Chip label="Processing..." color="primary" size="small" sx={{ fontWeight: 600 }} />
-    }
-    return <Chip label="Pending" variant="outlined" size="small" />
-  }
-
-  const handleRetryFile = async (fileId: string) => {
-    const fileToRetry = files.find(f => f.id === fileId)
-    if (!fileToRetry) return
-
-    // Reset status to pending
-    setFiles(prev => prev.map(f =>
-      f.id === fileId ? { ...f, status: 'pending', error: undefined, response: undefined } : f
-    ))
-
-    enqueueSnackbar(`Retrying ${fileToRetry.file.name}...`, { variant: 'info' })
-  }
+  const handleRetryFile = (fileId: string) => {
+    setFiles((prev) =>
+      prev.map((f) =>
+        f.id === fileId ? { ...f, status: "pending", note: undefined } : f,
+      ),
+    );
+    setShouldAutoUpload(true);
+  };
 
   useEffect(() => {
-    if (!shouldAutoUpload || uploadingLock.current) return
-    const pending = files.filter((f) => f.status === 'pending')
-    if (pending.length === 0) {
-      setShouldAutoUpload(false)
-      return
-    }
-    setShouldAutoUpload(false)
-    uploadingLock.current = true
-    Promise.resolve(handleUpload()).finally(() => {
-      uploadingLock.current = false
-    })
-  }, [shouldAutoUpload, files])
+    if (!shouldAutoUpload || uploadingLock.current) return;
+    setShouldAutoUpload(false);
+    void handleUpload();
+  }, [shouldAutoUpload, handleUpload]);
 
-  const hasFiles = files.length > 0
-  const hasPendingFiles = files.some((f) => f.status === 'pending')
-  const isUploading = files.some((f) => f.status === 'uploading')
+  const isUploading = files.some((f) => f.status === "uploading");
+  const pendingCount = files.filter((f) => f.status === "pending").length;
+  const transfer = transferPercent !== null && isUploading && (
+    <PrecisionDial
+      label="Transfer"
+      layout="inline"
+      size={88}
+      value={transferPercent}
+      precision={0}
+      status="active"
+    />
+  );
+
+  const renderFile = (file: UploadFile) => (
+    <DocumentProcessingProgress
+      key={file.id}
+      filename={file.relativePath?.replace(/^\.\//, "") || file.file.name}
+      file={file}
+    >
+      {(file.status === "pending" ||
+        file.status === "error" ||
+        file.status === "skipped") && (
+        <IconButton
+          aria-label="Remove file"
+          size="small"
+          onClick={() => handleRemoveFile(file.id)}
+          disabled={isUploading}
+        >
+          <DeleteIcon fontSize="small" />
+        </IconButton>
+      )}
+      {file.status === "error" && (
+        <Button
+          size="small"
+          startIcon={<RetryIcon />}
+          disabled={isUploading}
+          onClick={() => handleRetryFile(file.id)}
+        >
+          Retry
+        </Button>
+      )}
+      {(file.status === "success" || file.status === "duplicate") && (
+        <IconButton
+          title="View details"
+          size="small"
+          onClick={() => {
+            setShowProcessingModal(false);
+            setSelectedId(file.id);
+          }}
+        >
+          <InfoIcon fontSize="small" />
+        </IconButton>
+      )}
+    </DocumentProcessingProgress>
+  );
 
   return (
     <Box sx={{ p: 3 }}>
-      <Typography variant="h4" gutterBottom>
+      <Typography variant="h5" component="h2" sx={{ fontWeight: 600, mb: 2 }}>
         Upload Documents
       </Typography>
 
       <Grid container spacing={3}>
         <Grid item xs={12} md={8}>
-          <Paper sx={{ p: 3 }}>
+          <Paper variant="outlined" sx={{ p: { xs: 2, sm: 3 } }}>
             <Box
               {...getRootProps()}
-              component={motion.div as any}
-              animate={{ scale: isDragActive ? 1.015 : 1 }}
-              transition={{ type: 'spring', stiffness: 260, damping: 22 }}
               sx={{
-                border: '2px dashed',
-                borderColor: isDragActive ? 'primary.main' : 'grey.300',
-                borderRadius: 3,
-                p: 4,
-                textAlign: 'center',
-                cursor: 'pointer',
-                bgcolor: isDragActive ? 'action.hover' : 'background.paper',
-                boxShadow: isDragActive ? 6 : 0,
-                transition: 'background-color 0.3s, border-color 0.3s',
-                '&:hover': {
-                  borderColor: 'primary.main',
-                  bgcolor: 'action.hover',
+                border: "1px dashed",
+                borderColor: isDragActive ? "primary.main" : "divider",
+                borderRadius: 2,
+                p: { xs: 2, sm: 4 },
+                textAlign: "center",
+                cursor: "pointer",
+                bgcolor: isDragActive ? "action.hover" : "background.paper",
+                "&:hover, &:focus-visible": {
+                  borderColor: "primary.main",
+                  bgcolor: "action.hover",
                 },
               }}
             >
               <input {...getInputProps()} />
-              <UploadIcon sx={{ fontSize: 64, color: 'primary.main', mb: 3 }} />
-              <Typography variant="h5" gutterBottom sx={{ fontWeight: 600, color: 'text.primary' }}>
-                {isDragActive ? 'Release to launch upload' : 'Drop files — auto uploads'}
-              </Typography>
-              <Typography variant="body1" color="text.secondary" sx={{ mb: 3, maxWidth: 500, mx: 'auto', lineHeight: 1.6 }}>
+              <UploadIcon sx={{ fontSize: 40, color: "primary.main", mb: 1 }} />
+              <Typography variant="h6" gutterBottom sx={{ fontWeight: 600 }}>
                 {isDragActive
-                  ? 'Upload starts the moment you release'
-                  : 'Drag & drop files or folders. No forms required — titles come from filenames.'
-                }
+                  ? "Release to upload"
+                  : "Drop files or folders here"}
               </Typography>
-
-              <Box sx={{ display: 'flex', justifyContent: 'center', gap: 3, mb: 3 }}>
+              <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
+                Uploads start automatically. You can check processing status in
+                Documents.
+              </Typography>
+              <Box
+                sx={{
+                  display: "flex",
+                  justifyContent: "center",
+                  gap: 1.5,
+                  mb: 3,
+                  flexWrap: "wrap",
+                }}
+              >
                 <Button
                   variant="contained"
-                  size="large"
                   onClick={(e) => {
                     e.stopPropagation();
                     openFileDialog();
-                  }}
-                  sx={{
-                    borderRadius: 3,
-                    textTransform: 'none',
-                    px: 4,
-                    py: 1.5,
-                    fontWeight: 600
                   }}
                 >
                   Choose Files
                 </Button>
                 <Button
                   variant="outlined"
-                  size="large"
                   onClick={(e) => {
                     e.stopPropagation();
                     handleFolderSelect();
-                  }}
-                  sx={{
-                    borderRadius: 3,
-                    textTransform: 'none',
-                    px: 4,
-                    py: 1.5,
-                    fontWeight: 600
                   }}
                 >
                   Choose Folder
                 </Button>
               </Box>
-
-              <Box sx={{ borderTop: '1px solid', borderColor: 'divider', pt: 2, mt: 2 }}>
-                <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 0.5 }}>
-                  Supported: PDF, DOCX, XLSX, PPTX, TXT, HTML, XML, JSON, EML, Images
+              <Box sx={{ borderTop: 1, borderColor: "divider", pt: 2 }}>
+                <Typography variant="body2" color="text.secondary">
+                  PDF, DOCX, XLSX, PPTX, TXT, HTML, XML, JSON, EML, PNG, JPEG or
+                  TIFF
                 </Typography>
-                <Typography variant="caption" color="text.secondary">
-                  Maximum: 100MB per file • Folders preserve structure automatically
+                <Typography variant="body2" color="text.secondary">
+                  Up to 100 MB per file
                 </Typography>
               </Box>
             </Box>
 
-            {hasFiles && (
+            {files.length > 0 && (
               <Box sx={{ mt: 3 }}>
-                <Typography variant="h6" gutterBottom>
-                  Files to Upload
-                </Typography>
-
-                {/* Show Processing Progress for successfully uploaded files */}
-                {files
-                  .filter(f => {
-                    const shouldShow = f.status === 'success' && f.processingSteps;
-                    if (shouldShow) {
-                      console.log('📊 Showing processing progress for:', f.file.name);
-                    }
-                    return shouldShow;
-                  })
-                  .map(uploadFile => (
-                    <Box key={uploadFile.id} sx={{ mb: 2 }}>
-                      <DocumentProcessingProgress
-                        filename={uploadFile.file.name}
-                        steps={(uploadFile.processingSteps || {}) as any}
-                        overallProgress={uploadFile.progress}
-                      />
-                    </Box>
-                  ))
-                }
-
-                <List>
-                  {files.map((uploadFile) => (
-                    <ListItem
-                      key={uploadFile.id}
-                      sx={{
-                        border: '1px solid',
-                        borderColor: uploadFile.status === 'error' ? 'error.main' :
-                          uploadFile.status === 'duplicate' ? 'warning.main' :
-                            uploadFile.status === 'success' ? 'success.main' : 'divider',
-                        borderRadius: 2,
-                        mb: 1,
-                        bgcolor: uploadFile.status === 'error' ? 'error.light' :
-                          uploadFile.status === 'duplicate' ? 'warning.light' :
-                            'background.paper',
-                        opacity: uploadFile.status === 'duplicate' ? 0.7 : 1
-                      }}
-                      secondaryAction={
-                        <Box sx={{ display: 'flex', gap: 1, alignItems: 'center' }}>
-                          {getStatusChip(uploadFile)}
-                          {uploadFile.status === 'pending' && (
-                            <IconButton
-                              edge="end"
-                              onClick={() => handleRemoveFile(uploadFile.id)}
-                              size="small"
-                            >
-                              <DeleteIcon />
-                            </IconButton>
-                          )}
-                          {uploadFile.status === 'error' && (
-                            <IconButton
-                              edge="end"
-                              onClick={() => handleRetryFile(uploadFile.id)}
-                              size="small"
-                              color="primary"
-                              title="Retry upload"
-                            >
-                              <RetryIcon />
-                            </IconButton>
-                          )}
-                          {(uploadFile.status === 'success' || uploadFile.status === 'duplicate') && uploadFile.response && (
-                            <IconButton
-                              edge="end"
-                              onClick={() => handleViewResult(uploadFile.response)}
-                              size="small"
-                              title="View details"
-                            >
-                              <InfoIcon />
-                            </IconButton>
-                          )}
-                        </Box>
-                      }
-                    >
-                      <ListItemIcon>{getStatusIcon(uploadFile.status)}</ListItemIcon>
-                      <ListItemText
-                        primary={
-                          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-                            <Typography variant="body2" sx={{ fontWeight: 500 }}>
-                              {uploadFile.relativePath || uploadFile.file.name}
-                            </Typography>
-                          </Box>
-                        }
-                        secondaryTypographyProps={{ component: 'div' }}
-                        secondary={
-                          uploadFile.status === 'uploading' ? (
-                            <Box sx={{ mt: 1, display: 'flex', alignItems: 'center', gap: 1 }}>
-                              <ArcMeter
-                                value={uploadFile.progress}
-                                label="Upload"
-                                unit="%"
-                                precision={0}
-                                size={72}
-                                status="active"
-                                help={{
-                                  title: 'Upload progress',
-                                  body: 'Bytes transferred for this file. After 100% the document enters the processing pipeline.',
-                                  reading: `${Math.round(uploadFile.progress)}%`,
-                                  details: [{ label: 'File', value: uploadFile.file.name }],
-                                }}
-                              />
-                            </Box>
-                          ) : uploadFile.error ? (
-                            <Box sx={{ mt: 0.5 }}>
-                              <Typography color="error" variant="caption" sx={{ fontWeight: 500 }}>
-                                {uploadFile.error}
-                              </Typography>
-                              {uploadFile.response?.error_details && (
-                                <Typography variant="caption" sx={{ display: 'block', color: 'text.secondary', mt: 0.5 }}>
-                                  {uploadFile.response.error_details}
-                                </Typography>
-                              )}
-                            </Box>
-                          ) : uploadFile.status === 'duplicate' ? (
-                            <Typography variant="caption" sx={{ color: 'warning.dark', fontWeight: 500 }}>
-                              Already in system
-                            </Typography>
-                          ) : (
-                            <Typography variant="caption" color="text.secondary">
-                              {`${(uploadFile.file.size / 1024 / 1024).toFixed(2)} MB`}
-                            </Typography>
-                          )
-                        }
-                      />
-                    </ListItem>
-                  ))}
-                </List>
+                <Box
+                  sx={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    flexWrap: "wrap",
+                  }}
+                >
+                  <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>
+                    Files ({files.length})
+                  </Typography>
+                  <Button
+                    size="small"
+                    onClick={() => setShowProcessingModal(true)}
+                  >
+                    View processing
+                  </Button>
+                </Box>
+                {!showProcessingModal && transfer}
+                {files.map(renderFile)}
               </Box>
             )}
           </Paper>
         </Grid>
 
         <Grid item xs={12} md={4}>
-          <Paper sx={{ p: 2 }}>
-            <Typography variant="subtitle1" sx={{ fontWeight: 700, mb: 1 }}>
-              Drop to fly
+          <Paper variant="outlined" sx={{ p: 2 }}>
+            <Typography variant="subtitle1" sx={{ fontWeight: 600, mb: 1 }}>
+              Document details
             </Typography>
             <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-              Files upload automatically. Titles default from the filename — open Advanced only if you need tags or a set id.
+              File names become titles by default. Add details before selecting
+              files to apply them to the upload.
             </Typography>
-            <Accordion disableGutters elevation={0} sx={{ bgcolor: 'transparent', '&:before': { display: 'none' } }}>
+            <Accordion
+              disableGutters
+              elevation={0}
+              sx={{ bgcolor: "transparent", "&:before": { display: "none" } }}
+            >
               <AccordionSummary expandIcon={<ExpandMoreIcon />}>
                 <Typography variant="body2" sx={{ fontWeight: 600 }}>
                   Advanced metadata
@@ -925,15 +689,19 @@ const UploadPage: React.FC = () => {
                   fullWidth
                   label="Title"
                   value={metadata.title}
-                  onChange={(e) => setMetadata({ ...metadata, title: e.target.value })}
+                  onChange={(e) =>
+                    setMetadata({ ...metadata, title: e.target.value })
+                  }
                   margin="normal"
-                  helperText="Blank = filename stem"
+                  helperText="Leave blank to use the file name"
                 />
                 <TextField
                   fullWidth
                   label="Description"
                   value={metadata.description}
-                  onChange={(e) => setMetadata({ ...metadata, description: e.target.value })}
+                  onChange={(e) =>
+                    setMetadata({ ...metadata, description: e.target.value })
+                  }
                   margin="normal"
                   multiline
                   rows={3}
@@ -942,22 +710,31 @@ const UploadPage: React.FC = () => {
                   fullWidth
                   label="Tags"
                   value={metadata.tags}
-                  onChange={(e) => setMetadata({ ...metadata, tags: e.target.value })}
+                  onChange={(e) =>
+                    setMetadata({ ...metadata, tags: e.target.value })
+                  }
                   margin="normal"
                   helperText="Comma-separated tags"
                 />
                 {metadata.tags && (
                   <Box sx={{ mt: 1 }}>
-                    {metadata.tags.split(',').map((tag, index) => (
-                      <Chip key={index} label={tag.trim()} size="small" sx={{ mr: 0.5, mb: 0.5 }} />
+                    {metadata.tags.split(",").map((tag, index) => (
+                      <Chip
+                        key={index}
+                        label={tag.trim()}
+                        size="small"
+                        sx={{ mr: 0.5, mb: 0.5 }}
+                      />
                     ))}
                   </Box>
                 )}
                 <TextField
                   fullWidth
-                  label="Document Set ID"
+                  label="Document set"
                   value={metadata.documentSetId}
-                  onChange={(e) => setMetadata({ ...metadata, documentSetId: e.target.value })}
+                  onChange={(e) =>
+                    setMetadata({ ...metadata, documentSetId: e.target.value })
+                  }
                   margin="normal"
                   placeholder="my-document-set"
                 />
@@ -965,187 +742,127 @@ const UploadPage: React.FC = () => {
             </Accordion>
           </Paper>
 
-          {hasFiles && (
-            <Box sx={{ mt: 3 }}>
-              <Button
-                variant="contained"
-                fullWidth
-                size="large"
-                onClick={handleUpload}
-                disabled={isUploading}
-                startIcon={<UploadIcon />}
-                sx={{
-                  borderRadius: 3,
-                  py: 2,
-                  fontWeight: 600,
-                  textTransform: 'none',
-                  fontSize: '1.1rem'
-                }}
-              >
-                {isUploading ? 'Uploading...' : `Upload ${files.length} File${files.length !== 1 ? 's' : ''}`}
-              </Button>
-            </Box>
+          {pendingCount > 0 && (
+            <Button
+              variant="contained"
+              fullWidth
+              onClick={handleUpload}
+              disabled={isUploading}
+              startIcon={<UploadIcon />}
+              sx={{ mt: 2 }}
+            >
+              Upload {pendingCount} file{pendingCount === 1 ? "" : "s"}
+            </Button>
           )}
 
-          <Alert severity="info" sx={{ mt: 3 }}>
-            <Typography variant="body2">
-              Only indexable files are uploaded (PDF, Office, text, HTML/XML/JSON, email, images).
-              Folders are scanned recursively; zip, source, and other binaries are skipped.
-            </Typography>
-            <ul style={{ margin: '8px 0', paddingLeft: '20px' }}>
-              <li>Scanned for viruses</li>
-              <li>Processed for text extraction</li>
-              <li>Indexed for search / Research Desk</li>
-              <li>Encrypted if containing sensitive data</li>
-            </ul>
+          <Alert severity="info" variant="outlined" sx={{ mt: 2 }}>
+            Folders include subfolders. Choose up to 100 files at a time.
+            Duplicates and unsupported files are skipped.
           </Alert>
         </Grid>
       </Grid>
 
-
-      {/* Result Modal */}
       <Dialog
-        open={showResultModal}
-        onClose={() => setShowResultModal(false)}
+        open={Boolean(selectedResult)}
+        onClose={() => setSelectedId(undefined)}
         maxWidth="sm"
         fullWidth
       >
-        <DialogTitle>
-          Upload Successful
-          <IconButton
-            onClick={() => setShowResultModal(false)}
-            sx={{ position: 'absolute', right: 8, top: 8 }}
-          >
-            <CloseIcon />
-          </IconButton>
-        </DialogTitle>
+        <DialogTitle>Upload details</DialogTitle>
         <DialogContent>
           {selectedResult && (
-            <Box>
-              <Typography variant="body1" gutterBottom>
-                <strong>Document ID:</strong> {selectedResult.uuid}
-              </Typography>
-              <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 1 }}>
-                <Typography variant="body1" component="span">
-                  <strong>Status:</strong>
+            <>
+              <DocumentProcessingProgress
+                filename={selectedResult.file.name}
+                file={selectedResult}
+              />
+              <Box
+                sx={{
+                  mt: 2,
+                  display: "flex",
+                  gap: 1.5,
+                  alignItems: "center",
+                  flexWrap: "wrap",
+                }}
+              >
+                <Typography variant="body2" color="text.secondary">
+                  {(selectedResult.file.size / 1024).toLocaleString(undefined, {
+                    maximumFractionDigits: 1,
+                  })}{" "}
+                  KB
                 </Typography>
-                <Chip
-                  label={selectedResult.status}
-                  color={selectedResult.status === 'pending' ? 'warning' : 'success'}
-                  size="small"
-                />
+                {selectedScan && (
+                  <Chip
+                    size="small"
+                    variant="outlined"
+                    label={selectedScan.label}
+                    color={selectedScan.color}
+                  />
+                )}
               </Box>
-              <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 1 }}>
-                <Typography variant="body1" component="span">
-                  <strong>Virus Scan:</strong>
-                </Typography>
-                <Chip
-                  label={selectedResult.virus_scan_status}
-                  color={selectedResult.virus_scan_status === 'clean' ? 'success' : 'error'}
-                  size="small"
-                />
-              </Box>
-            </Box>
+            </>
           )}
         </DialogContent>
-        <DialogActions>
-          <Button onClick={() => setShowResultModal(false)}>Close</Button>
+        <DialogActions sx={{ flexWrap: "wrap" }}>
+          <Button onClick={() => setSelectedId(undefined)}>Close</Button>
           <Button
-            variant="outlined"
             onClick={() => {
-              setShowProcessingModal(true)
+              setSelectedId(undefined);
+              setShowProcessingModal(true);
             }}
           >
-            View Processing
+            View processing
           </Button>
           <Button
             variant="contained"
-            onClick={() => {
-              if (selectedResult) {
-                navigate(`/document/${selectedResult.uuid}`)
-              }
-            }}
+            onClick={() =>
+              navigate(
+                selectedResult?.documentId
+                  ? `/document/${selectedResult.documentId}`
+                  : "/documents",
+              )
+            }
           >
-            View Document
+            {selectedResult?.documentId ? "View document" : "View Documents"}
           </Button>
         </DialogActions>
       </Dialog>
 
-      {/* Processing Pipeline Modal */}
       <Dialog
         open={showProcessingModal}
         onClose={() => setShowProcessingModal(false)}
-        maxWidth="lg"
+        maxWidth="md"
         fullWidth
-        PaperProps={{
-          sx: {
-            minHeight: '70vh',
-            maxHeight: '85vh',
-          }
-        }}
       >
-        <DialogTitle sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <Typography variant="h6" sx={{ fontWeight: 600 }}>
-            📊 Document Processing Pipeline
-          </Typography>
-          <IconButton onClick={() => setShowProcessingModal(false)} size="small">
+        <DialogTitle
+          sx={{
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+          }}
+        >
+          Upload and processing
+          <IconButton
+            aria-label="Close"
+            onClick={() => setShowProcessingModal(false)}
+            size="small"
+          >
             <CloseIcon />
           </IconButton>
         </DialogTitle>
         <DialogContent dividers>
-          <Box sx={{ minHeight: '400px' }}>
-            {files.filter(f => f.status !== 'error' && f.status !== 'duplicate').length > 0 ? (
-              files
-                .filter(f => f.status !== 'error' && f.status !== 'duplicate')
-                .map((file) => (
-                  <Box key={file.id} sx={{ mb: 3 }}>
-                    <DocumentProcessingProgress
-                      filename={file.file.name}
-                      steps={(file.processingSteps || {
-                        upload: { status: 'completed', progress: 100 },
-                        text_extraction: { status: 'pending', progress: 0 },
-                        elasticsearch_indexing: { status: 'pending', progress: 0 },
-                        qdrant_vector_index: { status: 'pending', progress: 0 },
-                      }) as any}
-                      overallProgress={file.progress}
-                    />
-                  </Box>
-                ))
-            ) : (
-              <Box sx={{
-                display: 'flex',
-                flexDirection: 'column',
-                alignItems: 'center',
-                justifyContent: 'center',
-                minHeight: '400px',
-                textAlign: 'center'
-              }}>
-                <InfoIcon sx={{ fontSize: 64, color: 'text.secondary', mb: 2 }} />
-                <Typography variant="h6" color="text.secondary" gutterBottom>
-                  No Active Processing
-                </Typography>
-                <Typography variant="body2" color="text.secondary">
-                  Upload some files to see the real-time processing pipeline
-                </Typography>
-              </Box>
-            )}
-          </Box>
+          {transfer}
+          {files.map(renderFile)}
         </DialogContent>
         <DialogActions>
           <Button onClick={() => setShowProcessingModal(false)}>Close</Button>
-          <Button
-            variant="outlined"
-            onClick={() => {
-              setShowProcessingModal(false)
-              navigate('/document-processing')
-            }}
-          >
-            Go to Full Pipeline View
+          <Button variant="outlined" onClick={() => navigate("/documents")}>
+            View Documents
           </Button>
         </DialogActions>
       </Dialog>
     </Box>
-  )
-}
+  );
+};
 
-export default UploadPage
+export default UploadPage;

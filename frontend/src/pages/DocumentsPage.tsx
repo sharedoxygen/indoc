@@ -1,152 +1,324 @@
-import React, { useMemo, useState } from 'react'
-import { Box, Typography, TextField, InputAdornment, Paper, Chip, CircularProgress, FormControl, InputLabel, Select, MenuItem, ToggleButtonGroup, ToggleButton } from '@mui/material'
-import { Search as SearchIcon, ViewModule as GridViewIcon, ViewList as ListViewIcon } from '@mui/icons-material'
-import { useGetDocumentsQuery } from '../store/api'
-import { DocumentsList } from '../components/DocumentsList'
-import DocumentFolderView from '../components/DocumentFolderView'
-import { useDebounce } from '../hooks/useDebounce'
-import { useNavigate } from 'react-router-dom'
+import React, { useState } from "react";
+import {
+  alpha,
+  Alert,
+  Box,
+  Button,
+  CircularProgress,
+  IconButton,
+  InputAdornment,
+  MenuItem,
+  Paper,
+  TextField,
+  ToggleButton,
+  ToggleButtonGroup,
+  Typography,
+  useMediaQuery,
+  type Theme,
+} from "@mui/material";
+import {
+  Close,
+  FolderOutlined,
+  FormatListBulleted,
+  Search,
+} from "@mui/icons-material";
 
-const STATUS_SLIDES = [
-    { value: 'indexed', label: 'Ready' },
-    { value: 'processing', label: 'Processing' },
-    { value: 'uploaded', label: 'Queued' },
-    { value: 'failed', label: 'Failed' },
-    { value: 'all', label: 'All' },
-] as const
+import { useGetDocumentsQuery } from "../store/api";
+import { DocumentsList } from "../components/DocumentsList";
+import DocumentFolderView from "../components/DocumentFolderView";
+import { useDebounce } from "../hooks/useDebounce";
+
+const statuses = [
+  { value: "indexed", label: "Ready" },
+  { value: "processing", label: "Processing" },
+  { value: "uploaded", label: "Queued" },
+  { value: "failed", label: "Failed" },
+  { value: "all", label: "All" },
+];
 
 const DocumentsPage: React.FC = () => {
-    const navigate = useNavigate()
-    const [search, setSearch] = useState('')
-    const [fileType, setFileType] = useState<'all' | string>('all')
-    const [statusFilter, setStatusFilter] = useState<string>('indexed')
-    const [sortBy, setSortBy] = useState<'created_at' | 'updated_at' | 'filename' | 'file_type' | 'file_size'>('created_at')
-    const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('desc')
-    const [viewMode, setViewMode] = useState<'folder' | 'list'>('folder')
+  const wide = useMediaQuery((theme: Theme) => theme.breakpoints.up(1024));
+  const [search, setSearch] = useState("");
+  const [fileType, setFileType] = useState("all");
+  const [statusFilter, setStatusFilter] = useState("indexed");
+  const [sortBy, setSortBy] = useState("created_at");
+  const [sortOrder, setSortOrder] = useState("desc");
+  const [viewMode, setViewMode] = useState<"folder" | "list">("folder");
+  const [selectedDocuments, setSelectedDocuments] = useState<string[]>([]);
+  const debouncedSearch = useDebounce(search, 300);
 
-    const debouncedSearch = useDebounce(search, 300)
-
-    const { data, isLoading, refetch } = useGetDocumentsQuery({
+  const { data, isLoading, isFetching, isError, refetch } =
+    useGetDocumentsQuery(
+      {
         skip: 0,
         limit: 500,
         search: debouncedSearch || undefined,
-        status: statusFilter === 'all' ? undefined : statusFilter,
-        file_type: fileType === 'all' ? undefined : fileType,
+        status: statusFilter === "all" ? undefined : statusFilter,
+        file_type: fileType === "all" ? undefined : fileType,
         sort_by: sortBy,
-        sort_order: sortOrder
-    }, {
+        sort_order: sortOrder,
+      },
+      {
         refetchOnMountOrArgChange: true,
-        refetchOnFocus: false
-    })
-    const indexedDocuments = useMemo(() => {
-        const docs = data?.documents || []
-        return docs
-    }, [data])
+        refetchOnFocus: false,
+      },
+    );
+  const documents = data?.documents ?? [];
+  const total = data?.total ?? documents.length;
 
-    return (
-        <Box>
-            <Typography variant="h4" sx={{ fontWeight: 700, mb: 2 }}>Documents</Typography>
-            <Paper sx={{ p: 2, borderRadius: 3, mb: 3 }}>
-                <TextField
-                    fullWidth
-                    placeholder="Search documents..."
-                    value={search}
-                    onChange={(e) => setSearch(e.target.value)}
-                    InputProps={{ startAdornment: (<InputAdornment position="start"><SearchIcon /></InputAdornment>) }}
-                />
-                <Box sx={{ mt: 1.5, mb: 1 }}>
-                    <ToggleButtonGroup
-                        exclusive
-                        size="small"
-                        value={statusFilter}
-                        onChange={(_, v) => v && setStatusFilter(v)}
-                        sx={{ flexWrap: 'wrap' }}
-                    >
-                        {STATUS_SLIDES.map((s) => (
-                            <ToggleButton key={s.value} value={s.value}>
-                                {s.label}
-                            </ToggleButton>
-                        ))}
-                    </ToggleButtonGroup>
-                </Box>
-                <Box sx={{ display: 'flex', gap: 1, mt: 1, flexWrap: 'wrap' }}>
-                    <FormControl size="small" sx={{ minWidth: 120 }}>
-                        <InputLabel>Type</InputLabel>
-                        <Select label="Type" value={fileType} onChange={(e) => setFileType(e.target.value as any)}>
-                            <MenuItem value="all">All</MenuItem>
-                            <MenuItem value="pdf">PDF</MenuItem>
-                            <MenuItem value="txt">TXT</MenuItem>
-                            <MenuItem value="docx">DOCX</MenuItem>
-                            <MenuItem value="pptx">PPTX</MenuItem>
-                        </Select>
-                    </FormControl>
-                    <FormControl size="small" sx={{ minWidth: 140 }}>
-                        <InputLabel>Sort By</InputLabel>
-                        <Select label="Sort By" value={sortBy} onChange={(e) => setSortBy(e.target.value as any)}>
-                            <MenuItem value="created_at">Created</MenuItem>
-                            <MenuItem value="updated_at">Updated</MenuItem>
-                            <MenuItem value="filename">Filename</MenuItem>
-                            <MenuItem value="file_type">File Type</MenuItem>
-                            <MenuItem value="file_size">File Size</MenuItem>
-                        </Select>
-                    </FormControl>
-                    <FormControl size="small" sx={{ minWidth: 120 }}>
-                        <InputLabel>Order</InputLabel>
-                        <Select label="Order" value={sortOrder} onChange={(e) => setSortOrder(e.target.value as any)}>
-                            <MenuItem value="desc">Desc</MenuItem>
-                            <MenuItem value="asc">Asc</MenuItem>
-                        </Select>
-                    </FormControl>
-                </Box>
-                <Box sx={{ display: 'flex', gap: 1, mt: 1, flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between' }}>
-                    <Box sx={{ display: 'flex', gap: 1 }}>
-                        <Chip label={`${data?.total ?? indexedDocuments.length} results`} size="small" />
-                        {data?.total && data?.total > indexedDocuments.length && (
-                            <Chip label={`showing ${indexedDocuments.length}`} color="default" size="small" />
-                        )}
-                    </Box>
-                    <ToggleButtonGroup
-                        value={viewMode}
-                        exclusive
-                        onChange={(_e, newMode) => newMode && setViewMode(newMode)}
-                        size="small"
-                    >
-                        <ToggleButton value="folder">
-                            <GridViewIcon fontSize="small" sx={{ mr: 0.5 }} />
-                            Folders
-                        </ToggleButton>
-                        <ToggleButton value="list">
-                            <ListViewIcon fontSize="small" sx={{ mr: 0.5 }} />
-                            List
-                        </ToggleButton>
-                    </ToggleButtonGroup>
-                </Box>
-            </Paper>
-
-            {isLoading ? (
-                <Box sx={{ display: 'flex', justifyContent: 'center', py: 6 }}>
-                    <CircularProgress />
-                </Box>
-            ) : viewMode === 'folder' ? (
-                <DocumentFolderView
-                    documents={indexedDocuments}
-                    onDocumentView={(docId) => navigate(`/document/${docId}`)}
-                    selectedDocuments={[]}
-                    onCorpusChanged={() => refetch()}
-                />
-            ) : (
-                <DocumentsList
-                    documents={indexedDocuments}
-                    isLoading={isLoading}
-                    selectedDocuments={[]}
-                    onDocumentSelect={() => { }}
-                    searchTerm={search}
-                />
-            )}
+  return (
+    <Box>
+      <Paper
+        component="section"
+        aria-label="Document search and filters"
+        variant="outlined"
+        sx={{
+          p: { xs: 1.5, sm: 2 },
+          mb: 2,
+          borderRadius: 2,
+          "& .MuiOutlinedInput-root": { fontSize: 14, height: 40 },
+          "& .MuiSelect-select": { pl: { xs: 1.25, lg: 1.75 } },
+          "& input::placeholder": { color: "text.secondary", opacity: 1 },
+          "& .MuiToggleButton-root": {
+            gap: 0.75,
+            minHeight: 36,
+            px: { xs: 1.25, sm: 1.75 },
+            py: 0.5,
+            fontSize: 14,
+            textTransform: "none",
+            color: "text.secondary",
+            fontWeight: 550,
+            "&.Mui-selected": { fontWeight: 650 },
+          },
+        }}
+      >
+        <Box
+          sx={{
+            display: "grid",
+            gap: 1.5,
+            gridTemplateColumns: wide
+              ? "minmax(0, 1fr) 136px 144px 152px"
+              : {
+                  xs: "repeat(2, minmax(0, 1fr))",
+                  sm: "repeat(4, minmax(0, 1fr))",
+                },
+          }}
+        >
+          <TextField
+            size="small"
+            variant="outlined"
+            placeholder="Search documents"
+            inputProps={{ "aria-label": "Search documents" }}
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            sx={{ gridColumn: wide ? "auto" : "1 / -1" }}
+            InputProps={{
+              startAdornment: (
+                <InputAdornment position="start">
+                  <Search fontSize="small" />
+                </InputAdornment>
+              ),
+              endAdornment: search && (
+                <InputAdornment position="end">
+                  <IconButton
+                    size="small"
+                    edge="end"
+                    aria-label="Clear search"
+                    onClick={() => setSearch("")}
+                  >
+                    <Close fontSize="small" />
+                  </IconButton>
+                </InputAdornment>
+              ),
+            }}
+          />
+          {!wide && (
+            <TextField
+              select
+              id="documents-status"
+              label="Status"
+              size="small"
+              variant="outlined"
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+            >
+              {statuses.map(({ value, label }) => (
+                <MenuItem key={value} value={value}>
+                  {label}
+                </MenuItem>
+              ))}
+            </TextField>
+          )}
+          <TextField
+            select
+            id="documents-type"
+            label="File type"
+            size="small"
+            variant="outlined"
+            value={fileType}
+            onChange={(e) => setFileType(e.target.value)}
+          >
+            <MenuItem value="all">All types</MenuItem>
+            <MenuItem value="pdf">PDF</MenuItem>
+            <MenuItem value="txt">TXT</MenuItem>
+            <MenuItem value="docx">DOCX</MenuItem>
+            <MenuItem value="pptx">PPTX</MenuItem>
+          </TextField>
+          <TextField
+            select
+            id="documents-sort"
+            label="Sort by"
+            size="small"
+            variant="outlined"
+            value={sortBy}
+            onChange={(e) => setSortBy(e.target.value)}
+          >
+            <MenuItem value="created_at">Created</MenuItem>
+            <MenuItem value="updated_at">Updated</MenuItem>
+            <MenuItem value="filename">Filename</MenuItem>
+            <MenuItem value="file_type">File type</MenuItem>
+            <MenuItem value="file_size">File size</MenuItem>
+          </TextField>
+          <TextField
+            select
+            id="documents-order"
+            label="Order"
+            size="small"
+            variant="outlined"
+            value={sortOrder}
+            onChange={(e) => setSortOrder(e.target.value)}
+          >
+            <MenuItem value="desc">Descending</MenuItem>
+            <MenuItem value="asc">Ascending</MenuItem>
+          </TextField>
         </Box>
-    )
-}
+        <Box
+          sx={{
+            display: "flex",
+            alignItems: "center",
+            flexWrap: "wrap",
+            gap: 1.5,
+            mt: 1.5,
+          }}
+        >
+          {wide && (
+            <ToggleButtonGroup
+              aria-label="Document status"
+              value={statusFilter}
+              exclusive
+              onChange={(_, value) => value && setStatusFilter(value)}
+              sx={{
+                gap: 0.5,
+                "& .MuiToggleButtonGroup-grouped": {
+                  border: 0,
+                  "&:not(:first-of-type), &:not(:last-of-type)": {
+                    borderRadius: 1,
+                    ml: 0,
+                  },
+                  "&.Mui-selected": {
+                    color: "primary.contrastText",
+                    bgcolor: "primary.main",
+                    "&:hover": { bgcolor: "primary.dark" },
+                  },
+                },
+              }}
+            >
+              {statuses.map(({ value, label }) => (
+                <ToggleButton key={value} value={value}>
+                  {label}
+                </ToggleButton>
+              ))}
+            </ToggleButtonGroup>
+          )}
+          <Typography
+            role="status"
+            variant="body2"
+            color="text.secondary"
+            sx={{ ml: wide ? "auto" : 0, mr: wide ? 0.5 : "auto" }}
+          >
+            {isFetching
+              ? "Loading…"
+              : !isError &&
+                (total > documents.length
+                  ? `Showing ${documents.length} of ${total.toLocaleString()} results`
+                  : `${total.toLocaleString()} ${total === 1 ? "result" : "results"}`)}
+          </Typography>
+          <ToggleButtonGroup
+            aria-label="Document view"
+            exclusive
+            value={viewMode}
+            onChange={(_, value) => value && setViewMode(value)}
+            sx={{
+              "& .MuiToggleButton-root": {
+                borderColor: "divider",
+                "&.Mui-selected": {
+                  color: "primary.main",
+                  bgcolor: (theme) => alpha(theme.palette.primary.main, 0.1),
+                  boxShadow: (theme) =>
+                    `inset 0 0 0 1px ${theme.palette.primary.main}`,
+                  "&:hover": {
+                    bgcolor: (theme) => alpha(theme.palette.primary.main, 0.16),
+                  },
+                },
+              },
+            }}
+          >
+            <ToggleButton value="folder">
+              <FolderOutlined sx={{ fontSize: 18 }} />
+              Folders
+            </ToggleButton>
+            <ToggleButton value="list">
+              <FormatListBulleted sx={{ fontSize: 18 }} />
+              List
+            </ToggleButton>
+          </ToggleButtonGroup>
+        </Box>
+      </Paper>
 
-export default DocumentsPage
+      {isLoading || (isFetching && !documents.length) ? (
+        <Box sx={{ display: "flex", justifyContent: "center", py: 6 }}>
+          <CircularProgress aria-label="Loading documents" size={28} />
+        </Box>
+      ) : isError ? (
+        <Alert
+          severity="error"
+          action={
+            <Button color="inherit" onClick={() => refetch()}>
+              Retry
+            </Button>
+          }
+        >
+          Could not load documents.
+        </Alert>
+      ) : !documents.length ? (
+        <Paper
+          variant="outlined"
+          sx={{ borderRadius: 2, p: 4, textAlign: "center" }}
+        >
+          <Typography variant="h6" component="h2">
+            No matching documents
+          </Typography>
+          <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
+            Try another search, status or file type.
+          </Typography>
+        </Paper>
+      ) : viewMode === "folder" ? (
+        <DocumentFolderView
+          documents={documents}
 
+          onCorpusChanged={() => refetch()}
+        />
+      ) : (
+        <DocumentsList
+          documents={documents}
+          isLoading={isLoading}
+          selectedDocuments={selectedDocuments}
+          onDocumentSelect={setSelectedDocuments}
+          onCorpusChanged={() => refetch()}
+        />
+      )}
+    </Box>
+  );
+};
 
+export default DocumentsPage;

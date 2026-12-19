@@ -39,6 +39,7 @@ export interface AgentStreamState {
   activeThought: string | null;
   planningStep: number;
   startedAt: number | null;
+  finishedAt: number | null;
 }
 
 export interface DeskRunRecord {
@@ -51,8 +52,12 @@ export interface DeskRunRecord {
 
 export type ScopeMode = "all" | "custom";
 
+// A saved draft can intentionally repeat the last submitted question.
+type ObjectiveState = "editing" | "saved" | "submitted";
+
 export interface ResearchDeskState {
   draftGoal: string;
+  objectiveState: ObjectiveState;
   maxSteps: number;
   documentIds: string[];
   /** `all` tracks the current indexed corpus. `custom` keeps an explicit set. */
@@ -71,6 +76,8 @@ export interface ResearchDeskState {
 
 interface PersistedDesk {
   version: 1;
+  owner?: string;
+  objectiveState?: ObjectiveState;
   draftGoal: string;
   maxSteps: number;
   documentIds: string[];
@@ -127,12 +134,14 @@ function freshStream(): AgentStreamState {
     activeThought: null,
     planningStep: 0,
     startedAt: null,
+    finishedAt: null,
   };
 }
 
 function freshDesk(): ResearchDeskState {
   return {
     draftGoal: "",
+    objectiveState: "saved",
     maxSteps: 6,
     documentIds: [],
     scopeMode: "all",
@@ -263,6 +272,7 @@ function calmStream(raw: unknown): AgentStreamState {
     planningStep:
       typeof saved.planningStep === "number" ? saved.planningStep : 0,
     startedAt: typeof saved.startedAt === "number" ? saved.startedAt : null,
+    finishedAt: typeof saved.finishedAt === "number" ? saved.finishedAt : null,
   };
 }
 
@@ -274,6 +284,7 @@ export function hydratePersistedDesk(
   if (!saved) {
     return { ...blank, priorRuns: legacyRuns.slice(0, 20) };
   }
+  const draftGoal = typeof saved.draftGoal === "string" ? saved.draftGoal : "";
   const documentIds = asStringList(saved.documentIds);
   const scopeMode: ScopeMode =
     saved.scopeMode === "custom" || saved.scopeMode === "all"
@@ -283,7 +294,15 @@ export function hydratePersistedDesk(
         : "all";
   return {
     ...blank,
-    draftGoal: typeof saved.draftGoal === "string" ? saved.draftGoal : "",
+    draftGoal,
+    objectiveState:
+      saved.objectiveState ??
+      (saved.stream?.status === "completed" &&
+      draftGoal.trim() === saved.stream.goal
+        ? "submitted"
+        : draftGoal.trim()
+          ? "editing"
+          : "saved"),
     maxSteps: clampSteps(saved.maxSteps),
     documentIds,
     scopeMode,
@@ -312,6 +331,8 @@ function clip(value: string): string {
 function persistable(desk: ResearchDeskState): PersistedDesk {
   return {
     version: 1,
+    owner,
+    objectiveState: desk.objectiveState,
     draftGoal: desk.draftGoal,
     maxSteps: desk.maxSteps,
     documentIds: desk.documentIds,
@@ -335,13 +356,13 @@ function persistable(desk: ResearchDeskState): PersistedDesk {
       finalAnswer: desk.stream.finalAnswer
         ? clip(desk.stream.finalAnswer)
         : null,
-      activeThought: desk.stream.activeThought
-        ? clip(desk.stream.activeThought)
-        : null,
-      steps: desk.stream.steps.map((step) => ({
-        ...step,
-        thought: clip(step.thought),
-        observation: clip(step.observation),
+      activeThought: null,
+      steps: desk.stream.steps.map(({ step, action }) => ({
+        step,
+        action,
+        thought: "",
+        action_input: {},
+        observation: "",
       })),
     },
   };
@@ -395,10 +416,14 @@ function readLegacyRuns(): DeskRunRecord[] {
   }
 }
 
-let state: ResearchDeskState = hydratePersistedDesk(
-  readSaved(),
-  readLegacyRuns(),
-);
+let owner: string | undefined;
+function restoreDesk() {
+  const saved = readSaved();
+  owner = saved?.owner;
+  return hydratePersistedDesk(saved, readLegacyRuns());
+}
+
+let state = restoreDesk();
 
 function emit(options?: { persist?: boolean }) {
   if (options?.persist !== false && !mutationsSealed) writeStorage(state);
@@ -414,18 +439,58 @@ export function getResearchDeskState(): ResearchDeskState {
   return state;
 }
 
-export function unsealResearchDesk() {
+export function unsealResearchDesk(account?: string) {
+  if (owner && owner !== account) resetResearchDesk();
   mutationsSealed = false;
+  if (account && owner !== account) {
+    owner = account;
+    writeStorage(state);
+  }
 }
 
 function canMutate(): boolean {
   return !mutationsSealed;
 }
 
+export function draftQuestion(desk: ResearchDeskState) {
+  return desk.objectiveState === "submitted" ? "" : desk.draftGoal;
+}
+
 export function setDraftGoal(draftGoal: string) {
-  if (!canMutate() || state.draftGoal === draftGoal) return;
-  state = { ...state, draftGoal };
+  if (
+    !canMutate() ||
+    (state.draftGoal === draftGoal &&
+      state.objectiveState === "editing" &&
+      !state.followUpOpen)
+  )
+    return;
+  state = {
+    ...state,
+    draftGoal,
+    objectiveState: "editing",
+    followUpOpen: false,
+  };
   emit();
+}
+
+export function hideObjective() {
+  if (!canMutate() || state.objectiveState !== "editing") return;
+  state = { ...state, objectiveState: "saved" };
+  emit();
+}
+
+export function focusBrief(id: string) {
+  if (!canMutate() || !state.priorRuns.some((run) => run.id === id))
+    return false;
+  state = {
+    ...state,
+    focusRunId: id,
+    objectiveState:
+      state.objectiveState === "editing" ? "saved" : state.objectiveState,
+    followUpOpen: false,
+  };
+  emit();
+  return true;
 }
 
 export function setMaxSteps(maxSteps: number) {
@@ -498,6 +563,8 @@ export function commitBriefInto(
   return {
     ...base,
     lastHandledKey: dedupeKey,
+    objectiveState:
+      desk.draftGoal.trim() === stream.goal ? "submitted" : "saved",
     priorRuns: [run, ...desk.priorRuns].slice(0, 20),
     focusRunId: run.id,
     followUpBrief: run,
@@ -585,7 +652,7 @@ export function reduceStreamEvent(
       ...prev,
       status: "error",
       phase: "error",
-      error: event.message || "Agent error",
+      error: "Research could not be completed.",
       holding: false,
     };
   }
@@ -607,6 +674,15 @@ function isAbortError(err: unknown): boolean {
 }
 
 function applyStream(next: AgentStreamState, commit: boolean) {
+  // A run can end while the telemetry panel or the entire desk is unmounted.
+  if (
+    next.status !== "running" &&
+    next.status !== "connecting" &&
+    next.startedAt &&
+    !next.finishedAt
+  ) {
+    next = { ...next, finishedAt: Date.now() };
+  }
   state = commit ? commitBriefInto(state, next) : { ...state, stream: next };
   emit();
 }
@@ -657,8 +733,7 @@ export async function runResearch(params: {
 
     if (!alive()) return;
     if (!response.ok || !response.body) {
-      const text = await response.text().catch(() => "");
-      throw new Error(text || `Agent stream failed (${response.status})`);
+      throw new Error("Research is unavailable.");
     }
 
     applyStream(
@@ -707,10 +782,11 @@ export async function runResearch(params: {
       applyStream(
         {
           ...state.stream,
-          status: "completed",
-          phase: "completed",
+          status: "error",
+          phase: "error",
+          error: "Connection closed before a final answer was received.",
           holding: false,
-          stoppedReason: state.stream.stoppedReason || "stream_ended",
+          stoppedReason: "stream_ended",
         },
         false,
       );
@@ -719,7 +795,7 @@ export async function runResearch(params: {
     }
   } catch (err: unknown) {
     if (isAbortError(err) || !alive()) return;
-    const message = err instanceof Error ? err.message : "Failed to run agent";
+    const message = "Unable to connect to research.";
     applyStream(
       {
         ...state.stream,
@@ -763,6 +839,7 @@ export function resetResearchDesk() {
   abortRef?.abort();
   abortRef = null;
   mutationsSealed = true;
+  owner = undefined;
   state = freshDesk();
   const store = storage();
   store?.removeItem(STORAGE_KEY);
@@ -776,6 +853,7 @@ export function testingReset() {
   abortRef?.abort();
   abortRef = null;
   mutationsSealed = false;
+  owner = undefined;
   listeners.clear();
   state = freshDesk();
 }

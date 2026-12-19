@@ -1,277 +1,495 @@
-import React from 'react'
-import { useMemo } from 'react'
-import { Box, Paper, Typography, Button, Chip, Stack, TextField, Divider, Dialog, DialogTitle, DialogContent, DialogActions, CircularProgress } from '@mui/material'
-import { ArrowBack, Delete } from '@mui/icons-material'
-import { useNavigate, useParams } from 'react-router-dom'
-import { useGetDocumentQuery, useUpdateDocumentMutation, useDeleteDocumentMutation, useScanVirusDocumentMutation } from '../store/api'
-import { useSnackbar } from 'notistack'
+import React from "react";
+import {
+  Alert,
+  Box,
+  Paper,
+  Typography,
+  Button,
+  Chip,
+  Stack,
+  Divider,
+  Dialog,
+  DialogTitle,
+  DialogContent,
+  DialogActions,
+  CircularProgress,
+} from "@mui/material";
+import {
+  ArrowBack,
+  DeleteOutline,
+  DownloadOutlined,
+  EditOutlined,
+} from "@mui/icons-material";
+import { useNavigate, useParams } from "react-router-dom";
+import {
+  useGetDocumentQuery,
+  useDeleteDocumentMutation,
+  useScanVirusDocumentMutation,
+} from "../store/api";
+import { useAppSelector } from "../hooks/redux";
+import DocumentEditModal from "../components/DocumentEditModal";
+import { useSnackbar } from "notistack";
+import {
+  documentStatus,
+  scanStatus,
+} from "../components/DocumentProcessingProgress";
+import {
+  downloadFile,
+  fetchFile,
+  formatFileSize,
+} from "../services/documentFiles";
+
+interface ViewerDocument {
+  uuid: string;
+  can_edit: boolean;
+  filename: string;
+  title?: string;
+  description?: string;
+  tags?: string[];
+  file_type: string;
+  file_size: number;
+  status: string;
+  virus_scan_status: string;
+  full_text?: string | null;
+}
+
+function actionError(error: unknown, fallback: string) {
+  const status =
+    error && typeof error === "object" && "status" in error
+      ? error.status
+      : undefined;
+  switch (status) {
+    case 401:
+      return "Sign in again to continue.";
+    case 403:
+      return "You do not have permission to do this.";
+    case 404:
+      return "This file is no longer available.";
+    case 422:
+      return "Check the document details and try again.";
+    case 429:
+      return "Wait a moment before trying again.";
+    default:
+      return fallback;
+  }
+}
 
 const DocumentViewer: React.FC = () => {
-  const navigate = useNavigate()
-  const { id } = useParams()
-  const { enqueueSnackbar } = useSnackbar()
+  const navigate = useNavigate();
+  const { id } = useParams();
+  const { enqueueSnackbar } = useSnackbar();
+  const { currentData, error, isError, refetch } = useGetDocumentQuery(
+    id as string,
+    { skip: !id },
+  );
+  const doc = currentData as ViewerDocument | undefined;
+  const admin = useAppSelector((state) => state.auth.user?.role === "Admin");
+  const [deleteDocument, { isLoading: isDeleting }] =
+    useDeleteDocumentMutation();
+  const [scanVirus, { isLoading: isScanning }] = useScanVirusDocumentMutation();
 
-  const { data: doc, refetch } = useGetDocumentQuery(id as string, { skip: !id })
-  const [updateDocument, { isLoading: isSaving }] = useUpdateDocumentMutation()
-  const [deleteDocument, { isLoading: isDeleting }] = useDeleteDocumentMutation()
-  const [scanVirus, { isLoading: isScanning }] = useScanVirusDocumentMutation()
+  const [editing, setEditing] = React.useState(false);
+  const [confirmOpen, setConfirmOpen] = React.useState(false);
+  const [isDownloading, setIsDownloading] = React.useState(false);
+  const [preview, setPreview] = React.useState<{
+    id: string;
+    url?: string;
+    error?: string;
+  }>();
 
-  const [title, setTitle] = React.useState('')
-  const [description, setDescription] = React.useState('')
-  const [tags, setTags] = React.useState('')
-  const [confirmOpen, setConfirmOpen] = React.useState(false)
-  const [imageDataUrl, setImageDataUrl] = React.useState<string | null>(null)
+  const filename =
+    typeof doc?.filename === "string"
+      ? doc.filename.split(/[\\/]/).pop() || "Document"
+      : "Document";
+  const fileType =
+    typeof doc?.file_type === "string" ? doc.file_type.toLowerCase() : "";
+  const isPdf = fileType === "pdf";
+  const isImage = ["png", "jpg", "jpeg", "gif", "bmp", "webp"].includes(
+    fileType,
+  );
+  const unsafe = doc?.virus_scan_status === "infected";
+  const showFile = (isPdf || isImage) && !unsafe;
 
   React.useEffect(() => {
-    if (doc) {
-      setTitle(doc.title || '')
-      setDescription(doc.description || '')
-      setTags((doc.tags || []).join(', '))
-    }
-  }, [doc])
+    if (!id || !showFile) return;
+    let active = true;
+    let url: string | undefined;
+    setPreview(undefined);
+    fetchFile(id, "preview", isPdf)
+      .then((blob) => {
+        if (!active) return;
+        url = URL.createObjectURL(blob);
+        setPreview({ id, url });
+      })
+      .catch((reason) => {
+        if (active)
+          setPreview({
+            id,
+            error: actionError(
+              reason,
+              "Preview unavailable. Try downloading the file.",
+            ),
+          });
+      });
+    return () => {
+      active = false;
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [id, showFile, isPdf]);
 
-  // Load image with authentication for preview
-  React.useEffect(() => {
-    const loadImage = async () => {
-      if (!id || !doc) return
-      
-      // Only load if it's an image file
-      const isImage = ['png', 'jpg', 'jpeg', 'gif', 'bmp', 'webp'].includes(doc.file_type?.toLowerCase())
-      if (!isImage) {
-        setImageDataUrl(null)
-        return
-      }
-
-      try {
-        const token = localStorage.getItem('token')
-        const response = await fetch(`/api/v1/files/preview/${id}`, {
-          headers: {
-            'Authorization': `Bearer ${token}`
-          }
-        })
-
-        if (!response.ok) {
-          console.error('Failed to load image:', response.statusText)
-          return
-        }
-
-        const blob = await response.blob()
-        const dataUrl = URL.createObjectURL(blob)
-        setImageDataUrl(dataUrl)
-
-        // Cleanup function to revoke object URL
-        return () => {
-          if (dataUrl) {
-            URL.revokeObjectURL(dataUrl)
-          }
-        }
-      } catch (error) {
-        console.error('Error loading image:', error)
-      }
-    }
-
-    loadImage()
-  }, [id, doc])
-
-  const handleSave = async () => {
-    if (!id) return
+  const handleDownload = async () => {
+    if (!id || !doc) return;
+    setIsDownloading(true);
     try {
-      await updateDocument({ id, title, description, tags: tags.split(',').map((t) => t.trim()).filter(Boolean) }).unwrap()
-      await refetch()
-      enqueueSnackbar('Document updated successfully', { variant: 'success' })
-    } catch (error: any) {
-      console.error('Save failed:', error)
-      enqueueSnackbar(error?.data?.detail || 'Failed to save document', { variant: 'error' })
+      await downloadFile(id, filename);
+    } catch (reason) {
+      enqueueSnackbar(
+        actionError(reason, "Could not download the file. Try again."),
+        { variant: "error" },
+      );
+    } finally {
+      setIsDownloading(false);
     }
-  }
+  };
 
   const handleDelete = async () => {
-    if (!id) return
-    await deleteDocument(id).unwrap()
-    navigate('/search')
-  }
+    if (!id) return;
+    try {
+      await deleteDocument(id).unwrap();
+      navigate("/documents");
+    } catch (reason) {
+      enqueueSnackbar(
+        actionError(reason, "Could not delete the document. Try again."),
+        { variant: "error" },
+      );
+    }
+  };
 
   const handleVirusScan = async () => {
-    if (!id) return
+    if (!id) return;
     try {
-      await scanVirus(id).unwrap()
-      await refetch()
-    } catch (error) {
-      console.error('Virus scan failed:', error)
+      await scanVirus(id).unwrap();
+      await refetch();
+    } catch (reason) {
+      enqueueSnackbar(
+        actionError(
+          reason,
+          "Could not check the file for threats. Try again later.",
+        ),
+        { variant: "error" },
+      );
     }
-  }
+  };
 
-  // Determine uniform preview height by file type
-  const previewHeight = useMemo(() => {
-    if (!doc) return 300
-    if (doc.file_type === 'pdf') return 600
-    if (['png', 'jpg', 'jpeg', 'gif', 'bmp', 'webp'].includes(doc.file_type?.toLowerCase())) return 600
-    return 300
-  }, [doc])
-
-  // Check if this is an image file
-  const isImageFile = useMemo(() => {
-    return ['png', 'jpg', 'jpeg', 'gif', 'bmp', 'webp'].includes(doc?.file_type?.toLowerCase())
-  }, [doc?.file_type])
-  // Show loading spinner while document is being fetched
-  if (!doc) {
+  if (isError || !id) {
     return (
-      <Box sx={{ textAlign: 'center', p: 4 }}>
-        <CircularProgress />
-      </Box>
-    )
-  }
-  return (
-    <Box>
-      <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ mb: 2 }}>
+      <Stack spacing={2} alignItems="flex-start">
         <Button
           startIcon={<ArrowBack />}
-          onClick={() => navigate('/documents')}
+          onClick={() => navigate("/documents")}
         >
-          Back
+          Back to Documents
         </Button>
+        <Alert
+          severity="error"
+          action={
+            id && (
+              <Button color="inherit" onClick={() => refetch()}>
+                Retry
+              </Button>
+            )
+          }
+        >
+          {actionError(error, "Could not load this document. Try again.")}
+        </Alert>
+      </Stack>
+    );
+  }
+  if (!doc) {
+    return (
+      <Box sx={{ textAlign: "center", p: 4 }}>
+        <CircularProgress aria-label="Loading document" size={28} />
+      </Box>
+    );
+  }
+
+  const status = documentStatus(doc.status);
+  const scan = scanStatus(doc.virus_scan_status);
+  const text =
+    (doc.status === "indexed" || doc.status === "partially_indexed") &&
+    typeof doc.full_text === "string"
+      ? doc.full_text
+      : "";
+  const canScan =
+    doc.can_edit &&
+    (doc.virus_scan_status === "pending" || doc.virus_scan_status === "error");
+  const knownType =
+    isPdf ||
+    isImage ||
+    [
+      "docx",
+      "xlsx",
+      "pptx",
+      "txt",
+      "html",
+      "htm",
+      "xml",
+      "json",
+      "eml",
+      "tiff",
+      "tif",
+    ].includes(fileType);
+
+  return (
+    <Box>
+      <Stack
+        direction="row"
+        alignItems="center"
+        flexWrap="wrap"
+        gap={1}
+        sx={{ mb: 2 }}
+      >
         <Button
-          color="error"
-          startIcon={<Delete />}
-          onClick={() => setConfirmOpen(true)}
-          disabled={isDeleting}
+          startIcon={<ArrowBack />}
+          onClick={() => navigate("/documents")}
+          sx={{ mr: "auto" }}
         >
-          Delete
+          Back to Documents
         </Button>
+        {doc.can_edit && (
+          <Button startIcon={<EditOutlined />} onClick={() => setEditing(true)}>
+            Edit
+          </Button>
+        )}
+        {admin && (
+          <Button
+            color="error"
+            startIcon={<DeleteOutline />}
+            onClick={() => setConfirmOpen(true)}
+            disabled={isDeleting}
+          >
+            Delete
+          </Button>
+        )}
       </Stack>
 
-      <Paper sx={{ p: 3 }}>
-        <Typography variant="h5" gutterBottom>
-          {doc?.filename || 'Document'}
+      <Paper variant="outlined" sx={{ p: { xs: 2, sm: 3 } }}>
+        <Typography
+          variant="h1"
+          sx={{ fontSize: 26, overflowWrap: "anywhere", mb: 1 }}
+        >
+          {doc.title || filename}
         </Typography>
+        {doc.title && doc.title !== filename && (
+          <Typography
+            variant="body2"
+            color="text.secondary"
+            sx={{ mb: 1.5, overflowWrap: "anywhere" }}
+          >
+            {filename}
+          </Typography>
+        )}
 
-        <Stack spacing={2} sx={{ mb: 2 }}>
-          <TextField label="Title" value={title} onChange={(e) => setTitle(e.target.value)} fullWidth />
-          <TextField label="Description" value={description} onChange={(e) => setDescription(e.target.value)} fullWidth multiline minRows={3} />
-          <TextField label="Tags" value={tags} onChange={(e) => setTags(e.target.value)} helperText="Comma-separated" fullWidth />
-          <Button variant="contained" onClick={handleSave} disabled={isSaving}>Save</Button>
-        </Stack>
-
-        <Divider sx={{ my: 2 }} />
-
-        <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap sx={{ mb: 2 }}>
-          <Chip label={`Type: ${doc?.file_type || '-'}`} size="small" />
-          <Chip label={`Size: ${doc ? (doc.file_size / 1024).toFixed(1) + ' KB' : '-'}`} size="small" />
-          <Chip label={`Status: ${doc?.status || '-'}`} size="small" color={doc?.status === 'failed' ? 'error' : 'default'} />
+        <Stack
+          direction="row"
+          spacing={1}
+          flexWrap="wrap"
+          useFlexGap
+          alignItems="center"
+          sx={{ mb: 2 }}
+        >
+          {knownType && <Chip label={fileType.toUpperCase()} size="small" />}
+          {Number.isFinite(doc.file_size) && (
+            <Chip label={formatFileSize(doc.file_size)} size="small" />
+          )}
           <Chip
-            label={`Virus: ${doc?.virus_scan_status || '-'}`}
+            label={status.label}
             size="small"
-            color={doc?.virus_scan_status === 'clean' ? 'success' : 'warning'}
+            variant="outlined"
+            color={status.color}
           />
-          {doc?.virus_scan_status === 'pending' && (
+          <Chip
+            label={isScanning ? "Checking file safety" : scan.label}
+            size="small"
+            variant="outlined"
+            color={scan.color}
+          />
+          {canScan && (
             <Button
               size="small"
               variant="outlined"
               onClick={handleVirusScan}
               disabled={isScanning}
-              sx={{ fontSize: '0.75rem', py: 0.25 }}
             >
-              {isScanning ? 'Scanning...' : 'Scan Now'}
+              {isScanning ? "Scanning…" : "Scan Now"}
             </Button>
           )}
         </Stack>
 
-        <Box sx={{ mt: 2, p: 3, bgcolor: 'background.default', borderRadius: 1 }}>
-          <Typography variant="h6" sx={{ mb: 2 }}>Preview</Typography>
-          {/* File-type-specific preview */}
-          {doc?.file_type === 'pdf' && (
-            <Box sx={{ mb: 2, textAlign: 'center' }}>
-              <object
-                data={`/api/v1/files/download/${id}`}
-                type="application/pdf"
-                width="100%"
-                height={`${previewHeight}px`}
-              >
-                <Typography variant="body2">PDF preview unavailable.</Typography>
-              </object>
-            </Box>
+        {doc.description && (
+          <Typography sx={{ overflowWrap: "anywhere" }}>
+            {doc.description}
+          </Typography>
+        )}
+        {!!doc.tags?.length && (
+          <Stack direction="row" gap={1} flexWrap="wrap" sx={{ mt: 1.5 }}>
+            {doc.tags.map((tag) => (
+              <Chip key={tag} label={tag} size="small" />
+            ))}
+          </Stack>
+        )}
+
+        <Divider sx={{ my: 2 }} />
+        <Stack
+          direction="row"
+          justifyContent="space-between"
+          alignItems="center"
+          flexWrap="wrap"
+          sx={{ mb: 2 }}
+        >
+          <Typography variant="h6" component="h2">
+            Preview
+          </Typography>
+          {!unsafe && (
+            <Button
+              size="small"
+              startIcon={<DownloadOutlined />}
+              onClick={handleDownload}
+              disabled={isDownloading}
+            >
+              {isDownloading ? "Downloading…" : "Download file"}
+            </Button>
           )}
-          {isImageFile && imageDataUrl && (
-            <Box sx={{ mb: 2, textAlign: 'center' }}>
-              <img
-                src={imageDataUrl}
-                alt="Preview"
-                style={{ width: 'auto', maxWidth: '100%', height: `${previewHeight}px`, objectFit: 'contain', borderRadius: 4 }}
-                onError={(e) => {
-                  console.error('Image failed to load:', e);
-                  (e.target as HTMLImageElement).style.display = 'none';
-                }}
-              />
-            </Box>
-          )}
-          {isImageFile && !imageDataUrl && (
-            <Box sx={{ mb: 2, textAlign: 'center', p: 4 }}>
-              <CircularProgress />
-              <Typography variant="body2" color="text.secondary" sx={{ mt: 2 }}>
-                Loading image preview...
-              </Typography>
-            </Box>
-          )}
-          {/* Show preview based on file type and status */}
-          {doc?.status === 'processing' ? (
-            <Box sx={{ textAlign: 'center', p: 2, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 1 }}>
-              <CircularProgress size={20} />
-              <Typography variant="body2">Processing preview...</Typography>
-            </Box>
-          ) : doc?.status === 'failed' ? (
-            <Box sx={{ textAlign: 'center', p: 2 }}>
-              <Typography variant="body2" color="error">Preview unavailable (processing failed).</Typography>
-              <Typography variant="body2" color="error" sx={{ mt: 1, fontSize: '0.75rem' }}>
-                {doc.error_message || 'Unknown error'}
-              </Typography>
-            </Box>
-          ) : doc?.status !== 'indexed' ? (
-            <Box sx={{ textAlign: 'center', p: 2 }}>
-              <Typography variant="body2">Preview will be available once processing is complete.</Typography>
-            </Box>
-          ) : isImageFile ? (
-            // For images, show a note since the image is displayed above in the file-type section
-            <Box sx={{ textAlign: 'center', p: 2 }}>
-              <Typography variant="body2" color="success.main" sx={{ fontWeight: 500 }}>
-                ✅ Image successfully processed and indexed
-              </Typography>
-              <Typography variant="body2" color="text.secondary" sx={{ mt: 1, fontSize: '0.75rem' }}>
-                Image preview shown above • No text content to extract
-              </Typography>
-            </Box>
-          ) : doc.full_text ? (
-            <Box sx={{ maxHeight: `${previewHeight}px`, overflow: 'auto', p: 1, bgcolor: 'background.paper', borderRadius: 1 }}>
-              <Typography
-                variant="body1"
-                color="text.secondary"
-                sx={{ whiteSpace: 'pre-wrap', fontFamily: 'monospace', lineHeight: 1.7, fontSize: '1rem' }}
-              >
-                {doc.full_text.length > 1000 ? `${doc.full_text.slice(0, 1000)}...` : doc.full_text}
-              </Typography>
-            </Box>
+        </Stack>
+        <Stack spacing={2}>
+          {unsafe ? (
+            <Alert severity="error" variant="outlined">
+              {scan.hint}
+            </Alert>
           ) : (
-            <Box sx={{ textAlign: 'center' }}>
-              <Typography variant="body2">No text content available for this file type.</Typography>
-              <Button size="small" component="a" href={`/api/v1/files/download/${id}`} sx={{ mt: 1 }}>
-                Download file
-              </Button>
-            </Box>
+            <>
+              {status.hint && (
+                <Alert
+                  severity={
+                    status.color === "error"
+                      ? "error"
+                      : status.color === "warning"
+                        ? "warning"
+                        : "info"
+                  }
+                  variant="outlined"
+                >
+                  {status.hint}
+                </Alert>
+              )}
+              {showFile &&
+                (preview?.id !== id ? (
+                  <Stack
+                    direction="row"
+                    alignItems="center"
+                    spacing={1}
+                    role="status"
+                  >
+                    <CircularProgress size={18} aria-hidden />
+                    <Typography variant="body2">Loading preview…</Typography>
+                  </Stack>
+                ) : preview.error ? (
+                  <Typography variant="body2" color="text.secondary">
+                    {preview.error}
+                  </Typography>
+                ) : isPdf ? (
+                  <object
+                    data={preview.url}
+                    type="application/pdf"
+                    width="100%"
+                    height="600"
+                    aria-label="PDF preview"
+                  >
+                    <Typography variant="body2">
+                      PDF preview unavailable. Download the file to view it.
+                    </Typography>
+                  </object>
+                ) : (
+                  <Box
+                    component="img"
+                    src={preview.url}
+                    alt="Document preview"
+                    sx={{
+                      width: "100%",
+                      maxHeight: 600,
+                      objectFit: "contain",
+                      borderRadius: 1,
+                    }}
+                    onError={() =>
+                      setPreview({
+                        id,
+                        error:
+                          "Image preview unavailable. Try downloading the file.",
+                      })
+                    }
+                  />
+                ))}
+              {text && !isImage ? (
+                <Box
+                  sx={{
+                    maxHeight: isPdf ? 600 : 300,
+                    overflow: "auto",
+                    p: 2,
+                    bgcolor: "background.default",
+                    borderRadius: 1,
+                  }}
+                >
+                  <Typography
+                    variant="body1"
+                    sx={{
+                      whiteSpace: "pre-wrap",
+                      overflowWrap: "anywhere",
+                      lineHeight: 1.7,
+                    }}
+                  >
+                    {text.length > 1000 ? `${text.slice(0, 1000)}…` : text}
+                  </Typography>
+                </Box>
+              ) : (
+                !showFile &&
+                doc.status !== "failed" && (
+                  <Typography variant="body2" color="text.secondary">
+                    {status.busy ||
+                    doc.status === "uploaded" ||
+                    doc.status === "pending"
+                      ? "Check back after processing for a text preview."
+                      : "No text preview available. Download the file to view it."}
+                  </Typography>
+                )
+              )}
+            </>
           )}
-        </Box>
+        </Stack>
       </Paper>
 
-      <Dialog open={confirmOpen} onClose={() => setConfirmOpen(false)}>
+      {editing && doc.can_edit && (
+        <DocumentEditModal
+          open
+          document={doc}
+          onClose={() => setEditing(false)}
+        />
+      )}
+      <Dialog open={admin && confirmOpen} onClose={() => setConfirmOpen(false)}>
         <DialogTitle>Delete Document</DialogTitle>
         <DialogContent>
-          <Typography>Are you sure you want to delete this document?</Typography>
+          <Typography>
+            Are you sure you want to delete this document?
+          </Typography>
         </DialogContent>
         <DialogActions>
           <Button onClick={() => setConfirmOpen(false)}>Cancel</Button>
-          <Button color="error" onClick={handleDelete} disabled={isDeleting}>Delete</Button>
+          <Button color="error" onClick={handleDelete} disabled={isDeleting}>
+            Delete
+          </Button>
         </DialogActions>
       </Dialog>
     </Box>
-  )
-}
+  );
+};
 
-export default DocumentViewer
+export default DocumentViewer;

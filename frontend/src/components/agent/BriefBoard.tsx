@@ -2,7 +2,6 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Box,
   Button,
-  Chip,
   IconButton,
   InputAdornment,
   List,
@@ -14,24 +13,25 @@ import {
   ToggleButtonGroup,
   Tooltip,
   Typography,
-  useMediaQuery,
-  useTheme,
 } from "@mui/material";
 import {
-  Chat as ChatIcon,
+  ChatBubbleOutline as ChatIcon,
+  CheckCircleOutline as CompleteIcon,
+  ChevronLeft as PreviousIcon,
+  ChevronRight as NextIcon,
+  Close as CloseIcon,
   ContentCopy as CopyIcon,
   DeleteOutline as ClearIcon,
-  DescriptionOutlined as BriefIcon,
+  FormatListBulleted as ListIcon,
   Replay as ReuseIcon,
   Search as SearchIcon,
-  Close as ClearFilterIcon,
+  WarningAmber as PartialIcon,
 } from "@mui/icons-material";
-import { motion, AnimatePresence } from "framer-motion";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import HelpTip from "../HelpTip";
 import { AGENT_HELP } from "./agentHelp";
-import { extractDocumentIds, formatBriefAnswer } from "./briefAnswer";
+import { Link } from "react-router-dom";
+import { extractDocumentIds, numberedBrief } from "./briefAnswer";
 
 export interface AgentRunRecord {
   id: string;
@@ -47,8 +47,8 @@ interface BriefBoardProps {
   onAskFollowUp?: (run: AgentRunRecord) => void;
   onReuseGoal?: (goal: string) => void;
   onClear?: () => void;
-  /** Set while a run is in flight so the reader shows what is being researched. */
   liveGoal?: string | null;
+  sourceNames?: ReadonlyMap<string, string>;
 }
 
 function isPartial(answer: string) {
@@ -58,22 +58,14 @@ function isPartial(answer: string) {
 }
 
 function formatWhen(iso: string) {
-  try {
-    const d = new Date(iso);
-    if (Number.isNaN(d.getTime())) return "";
-    return d.toLocaleString(undefined, {
-      month: "short",
-      day: "numeric",
-      hour: "numeric",
-      minute: "2-digit",
-    });
-  } catch {
-    return "";
-  }
-}
-
-function shortId(id: string) {
-  return id.slice(0, 8);
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
 }
 
 type BriefStatusFilter = "all" | "complete" | "partial";
@@ -87,92 +79,255 @@ function matchesBriefFilter(
   if (status === "complete" && partial) return false;
   if (status === "partial" && !partial) return false;
   const q = query.trim().toLowerCase();
-  if (!q) return true;
   return (
-    run.goal.toLowerCase().includes(q) || run.answer.toLowerCase().includes(q)
+    !q ||
+    run.goal.toLowerCase().includes(q) ||
+    run.answer.toLowerCase().includes(q)
   );
 }
 
 const markdownSx = {
   color: "text.primary",
-  fontSize: "1.075rem",
+  fontSize: { xs: 16, sm: 17 },
   lineHeight: 1.72,
-  wordBreak: "break-word",
   overflowWrap: "anywhere",
-  "& > :first-of-type": { mt: 0 },
+  "& > :first-child": { mt: 0 },
   "& > :last-child": { mb: 0 },
-  "& p": { my: 1.15 },
-  "& strong": { fontWeight: 750, color: "text.primary" },
-  "& h1, & h2, & h3, & h4": {
-    fontWeight: 750,
-    letterSpacing: "-0.01em",
+  "& p": { my: 1.75 },
+  "& strong": { fontWeight: 680 },
+  "& a": { color: "primary.main", textUnderlineOffset: "0.16em" },
+  "& img": { maxWidth: "100%", height: "auto" },
+  "& h1, & h2, & h3, & h4, & h5, & h6": {
+    fontSize: 17,
+    fontWeight: 660,
+    letterSpacing: "-0.02em",
     lineHeight: 1.35,
-    mt: 2,
-    mb: 0.9,
+    mt: 3,
+    mb: 1,
   },
-  "& h1": { fontSize: "1.35rem" },
-  "& h2": { fontSize: "1.2rem" },
-  "& h3": { fontSize: "1.1rem" },
-  "& ul, & ol": {
-    my: 1.15,
-    pl: 2.75,
-    "& li": { mb: 0.95 },
-    "& li::marker": { color: "primary.main", fontWeight: 700 },
-  },
-  "& li > p": { my: 0.4 },
+  "& h1": { fontSize: 23 },
+  "& h2": { fontSize: 21 },
+  "& h3": { fontSize: 19 },
+  "& ul, & ol": { my: 1.5, pl: 3, "& li": { mb: 1 } },
+  "& li::marker": { color: "primary.main", fontWeight: 650 },
+  "& li > p": { my: 0.5 },
   "& blockquote": {
-    m: 0,
-    my: 1.35,
-    pl: 1.5,
+    mx: 0,
+    my: 2,
+    pl: 2,
     borderLeft: "3px solid",
-    borderColor: "divider",
-    color: "text.secondary",
+    borderColor: "primary.main",
   },
   "& table": {
     width: "100%",
     borderCollapse: "collapse",
-    my: 1.35,
+    my: 2,
     display: "block",
     overflowX: "auto",
   },
   "& th, & td": {
-    border: "1px solid",
+    minWidth: "7em",
+    border: 1,
     borderColor: "divider",
-    p: 1.15,
+    p: 1.25,
     verticalAlign: "top",
-    fontSize: "0.98rem",
+    fontSize: 16,
   },
-  "& th": { fontWeight: 700, bgcolor: "action.hover" },
+  "& th": {
+    fontWeight: 650,
+    bgcolor: "background.default",
+    overflowWrap: "normal",
+  },
   "& pre": {
     p: 1.5,
     overflowX: "auto",
     bgcolor: "background.default",
-    borderRadius: 1,
-    border: "1px solid",
+    borderRadius: 1.5,
+    border: 1,
     borderColor: "divider",
   },
   "& code": {
     fontFamily:
-      'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace',
-    fontSize: "0.86em",
-    px: 0.45,
-    py: 0.1,
+      "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
+    fontSize: "0.9em",
+    color: "text.primary",
+    px: 0.5,
+    py: 0.15,
     borderRadius: 0.75,
-    bgcolor: (t: { palette: { mode: string } }) =>
-      t.palette.mode === "dark"
-        ? "rgba(148,163,184,0.12)"
-        : "rgba(15,23,42,0.06)",
+    bgcolor: "action.hover",
+    whiteSpace: "break-spaces",
+    overflowWrap: "anywhere",
   },
-  "& pre code": { px: 0, py: 0, bgcolor: "transparent" },
-  "& hr": {
-    border: 0,
-    borderTop: "1px solid",
-    borderColor: "divider",
-    my: 1.75,
-  },
+  "& pre code": { p: 0, bgcolor: "transparent", whiteSpace: "pre" },
+  "& hr": { border: 0, borderTop: 1, borderColor: "divider", my: 2.5 },
 } as const;
 
-/** Session brief library — clean list + readable answer pane. */
+function BriefMeta({ run }: { run: AgentRunRecord }) {
+  const partial = isPartial(run.answer);
+  return (
+    <Stack
+      direction="row"
+      gap={1}
+      alignItems="center"
+      flexWrap="wrap"
+      sx={{
+        color: "text.secondary",
+        fontSize: 13,
+        fontVariantNumeric: "tabular-nums",
+      }}
+    >
+      <Stack direction="row" gap={0.5} alignItems="center">
+        {partial ? (
+          <PartialIcon color="warning" sx={{ fontSize: 16 }} />
+        ) : (
+          <CompleteIcon color="success" sx={{ fontSize: 16 }} />
+        )}
+        {partial ? "Partial" : "Complete"}
+      </Stack>
+
+      <time dateTime={run.at}>{formatWhen(run.at)}</time>
+    </Stack>
+  );
+}
+
+const BriefArticle = React.memo(function BriefArticle({
+  run,
+  sourceNames,
+}: {
+  run: AgentRunRecord;
+  sourceNames?: ReadonlyMap<string, string>;
+}) {
+  const sourceIds = extractDocumentIds(run.answer);
+  const sourcesRef = useRef<HTMLElement>(null);
+  return (
+    <Box
+      component="article"
+      aria-label={run.goal}
+      tabIndex={0}
+      sx={{
+        flex: 1,
+        minHeight: 0,
+        overflow: "auto",
+        overflowWrap: "anywhere",
+        px: { xs: 2, sm: 3.5, lg: 4 },
+        py: { xs: 2.5, sm: 3.5 },
+        "&:focus-visible": {
+          outline: "2px solid",
+          outlineColor: "primary.main",
+          outlineOffset: -2,
+        },
+      }}
+    >
+      <Box sx={{ maxWidth: "80ch", mx: "auto", fontSize: 17 }}>
+        <Typography
+          component="h1"
+          variant="h2"
+          sx={{ fontSize: { xs: 22, sm: 26 } }}
+        >
+          {run.goal}
+        </Typography>
+        <Stack
+          direction="row"
+          flexWrap="wrap"
+          gap={1.5}
+          alignItems="center"
+          sx={{ mt: 1.25, mb: 3 }}
+        >
+          <BriefMeta run={run} />
+          {Number.isFinite(run.steps) && (
+            <Box
+              component="details"
+              sx={{
+                fontSize: 13,
+                color: "text.secondary",
+                "& summary": { cursor: "pointer" },
+              }}
+            >
+              <summary>Brief details</summary>
+              {run.steps} completed {run.steps === 1 ? "step" : "steps"}
+            </Box>
+          )}
+          {sourceIds.length > 0 && (
+            <Button
+              size="small"
+              sx={{ p: 0, minWidth: 0, fontSize: 14 }}
+              onClick={() => sourcesRef.current?.focus()}
+            >
+              {sourceIds.length} {sourceIds.length === 1 ? "source" : "sources"}
+            </Button>
+          )}
+        </Stack>
+        <Box sx={markdownSx}>
+          <ReactMarkdown
+            remarkPlugins={[remarkGfm]}
+            components={{
+              code({ node: _node, children, ...props }) {
+                const match =
+                  typeof children === "string" &&
+                  /^Source (\d+)$/.exec(children);
+                const id = match && sourceIds[Number(match[1]) - 1];
+                if (!id) return <code {...props}>{children}</code>;
+                return (
+                  <Link to={`/document/${id}`} title={sourceNames?.get(id)}>
+                    {children}
+                  </Link>
+                );
+              },
+            }}
+          >
+            {numberedBrief(run.answer, sourceIds)}
+          </ReactMarkdown>
+        </Box>
+        {sourceIds.length > 0 && (
+          <Box
+            component="section"
+            ref={sourcesRef}
+            tabIndex={-1}
+            aria-label="Sources"
+            sx={{ mt: 4, pt: 2.5, borderTop: 1, borderColor: "divider" }}
+          >
+            <Typography component="h2" variant="h4" sx={{ mb: 1.5 }}>
+              Sources · {sourceIds.length}
+            </Typography>
+            {sourceIds.map((id, index) => (
+              <Stack
+                key={id}
+                direction="row"
+                alignItems="baseline"
+                gap={1}
+                flexWrap="wrap"
+                mb={1}
+              >
+                <Typography
+                  sx={{ minWidth: 80, fontSize: 14, fontWeight: 600 }}
+                >
+                  Source {index + 1}
+                </Typography>
+                <Box
+                  component={Link}
+                  to={`/document/${id}`}
+                  sx={{
+                    fontSize: 15,
+                    color: "primary.main",
+                    textUnderlineOffset: 3,
+                  }}
+                >
+                  {sourceNames?.get(id) || "Open document"}
+                </Box>
+              </Stack>
+            ))}
+          </Box>
+        )}
+      </Box>
+    </Box>
+  );
+});
+
+// Use the space left by MainLayout, not the viewport, to decide when both fit.
+const split = "@container briefs (min-width: 880px)";
+const narrowOnly = { [split]: { display: "none" } };
+const compactActions = "@container (max-width: 540px)";
+
 export const BriefBoard: React.FC<BriefBoardProps> = ({
   runs,
   focusRunId,
@@ -180,642 +335,427 @@ export const BriefBoard: React.FC<BriefBoardProps> = ({
   onReuseGoal,
   onClear,
   liveGoal,
+  sourceNames,
 }) => {
-  const theme = useTheme();
-  const dark = theme.palette.mode === "dark";
-  const narrow = useMediaQuery(theme.breakpoints.down("sm"));
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
+  const [selectedId, setSelectedId] = useState(focusRunId);
+  const [listOpen, setListOpen] = useState(false);
+  const [copyFeedback, setCopyFeedback] = useState("");
   const [filterQuery, setFilterQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<BriefStatusFilter>("all");
+  const activeRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
-
   const filteredRuns = useMemo(
     () =>
       runs.filter((run) => matchesBriefFilter(run, filterQuery, statusFilter)),
     [runs, filterQuery, statusFilter],
   );
-
   const filterActive = Boolean(filterQuery.trim()) || statusFilter !== "all";
+  const selected = runs.find((r) => r.id === selectedId) ?? runs[0];
+  const position = filteredRuns.findIndex((run) => run.id === selected?.id);
 
+  // Session focus is a request on arrival, not a lock on the newest brief.
   useEffect(() => {
-    if (focusRunId && runs.some((r) => r.id === focusRunId)) {
-      setSelectedId(focusRunId);
-      return;
-    }
-    if (!selectedId && runs[0]) setSelectedId(runs[0].id);
-    if (selectedId && !runs.some((r) => r.id === selectedId)) {
-      setSelectedId(runs[0]?.id ?? null);
-    }
-  }, [focusRunId, runs, selectedId]);
-
-  useEffect(() => {
-    if (!focusRunId || !listRef.current) return;
-    const el = listRef.current.querySelector(`[data-brief-id="${focusRunId}"]`);
-    el?.scrollIntoView({ block: "nearest" });
+    setSelectedId(focusRunId);
+    setCopyFeedback("");
+    setListOpen(false);
   }, [focusRunId]);
 
-  const selected = useMemo(
-    () => runs.find((r) => r.id === selectedId) ?? runs[0] ?? null,
-    [runs, selectedId],
-  );
+  useEffect(() => {
+    const list = listRef.current;
+    const active = activeRef.current;
+    if (!list || !active) return;
+    const bottom = active.offsetTop + active.offsetHeight;
+    if (active.offsetTop < list.scrollTop) {
+      list.scrollTop = active.offsetTop;
+    } else if (bottom > list.scrollTop + list.clientHeight) {
+      list.scrollTop = bottom - list.clientHeight;
+    }
+  }, [selected?.id, listOpen, filteredRuns]);
 
-  const formattedAnswer = useMemo(
-    () => (selected ? formatBriefAnswer(selected.answer) : ""),
-    [selected],
-  );
-
-  const sourceIds = useMemo(
-    () => (selected ? extractDocumentIds(selected.answer) : []),
-    [selected],
-  );
+  useEffect(() => {
+    if (!copyFeedback) return;
+    const timer = window.setTimeout(() => setCopyFeedback(""), 1800);
+    return () => window.clearTimeout(timer);
+  }, [copyFeedback]);
 
   const handleCopy = async () => {
-    if (!selected) return;
     try {
-      await navigator.clipboard.writeText(
-        `Objective: ${selected.goal}\n\n${formatBriefAnswer(selected.answer)}`,
+      const ids = extractDocumentIds(selected.answer);
+      const sources = ids.map(
+        (id, i) => `Source ${i + 1}: ${sourceNames?.get(id) || "Document"}`,
       );
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1600);
+      await navigator.clipboard.writeText(
+        [
+          `Objective: ${selected.goal}`,
+          numberedBrief(selected.answer, ids),
+          sources.join("\n"),
+        ]
+          .filter(Boolean)
+          .join("\n\n"),
+      );
+      setCopyFeedback("Copied");
     } catch {
-      /* ignore */
+      setCopyFeedback("Copy failed");
     }
   };
 
-  return (
-    <Paper
-      sx={{
-        display: "flex",
-        flexDirection: "column",
-        height: "100%",
-        minHeight: 0,
-        borderRadius: 2,
-        border: "1px solid",
-        borderColor: "divider",
-        overflow: "hidden",
-        bgcolor: dark ? "rgba(12,16,22,0.96)" : "background.paper",
-      }}
-    >
-      <Stack
-        direction="row"
-        alignItems="center"
-        justifyContent="space-between"
+  const selectRun = (run: AgentRunRecord) => {
+    setSelectedId(run.id);
+    setCopyFeedback("");
+    setListOpen(false);
+  };
+
+  const clearFilter = () => {
+    setFilterQuery("");
+    setStatusFilter("all");
+  };
+
+  if (!selected) {
+    return (
+      <Paper
+        variant="outlined"
         sx={{
-          px: 1.5,
-          py: 0.9,
-          borderBottom: "1px solid",
-          borderColor: "divider",
-          flexShrink: 0,
-          minWidth: 0,
+          height: "100%",
+          display: "grid",
+          placeItems: "center",
+          p: 3,
+          textAlign: "center",
+          borderRadius: 2,
         }}
       >
-        <Stack
-          direction="row"
-          spacing={0.75}
-          alignItems="center"
-          minWidth={0}
-          sx={{ overflow: "hidden" }}
-        >
-          <BriefIcon
-            sx={{ fontSize: 16, color: "text.secondary", flexShrink: 0 }}
-          />
-          <Typography
-            variant="caption"
-            sx={{
-              fontWeight: 750,
-              letterSpacing: 0.6,
-              textTransform: "uppercase",
-              flexShrink: 0,
-            }}
-          >
-            <HelpTip title={AGENT_HELP.arrivalBoard} underline={false}>
-              Briefs
-            </HelpTip>
+        <Box role="status">
+          <Typography component="h1" variant="h2" sx={{ mb: 1, fontSize: 26 }}>
+            {liveGoal ? "Research in progress" : "No briefs yet"}
           </Typography>
           <Typography
-            variant="caption"
-            color="text.disabled"
-            sx={{ fontVariantNumeric: "tabular-nums" }}
+            color="text.secondary"
+            sx={{ maxWidth: "42ch", fontSize: 16 }}
           >
-            {filterActive
-              ? `${filteredRuns.length}/${runs.length}`
-              : runs.length}
+            {liveGoal
+              ? "Your brief will appear here when the research is complete."
+              : "Your briefs stay here for this session."}
           </Typography>
-        </Stack>
-        {onClear && runs.length > 0 && (
-          <Tooltip title="Clear session briefs">
-            <IconButton
-              size="small"
-              onClick={onClear}
-              aria-label="Clear briefs"
-            >
-              <ClearIcon sx={{ fontSize: 18 }} />
-            </IconButton>
-          </Tooltip>
-        )}
-      </Stack>
-
-      {liveGoal && (
-        <Stack
-          direction="row"
-          spacing={1.25}
-          alignItems="center"
-          sx={{
-            px: 1.75,
-            py: 1,
-            borderBottom: "1px solid",
-            borderColor: "divider",
-            flexShrink: 0,
-            minWidth: 0,
-          }}
-        >
-          <Box
-            sx={{
-              width: 3,
-              alignSelf: "stretch",
-              bgcolor: "primary.main",
-              borderRadius: 1,
-              flexShrink: 0,
-            }}
-          />
-          <Box sx={{ minWidth: 0 }}>
-            <Typography
-              variant="caption"
-              sx={{
-                fontWeight: 750,
-                letterSpacing: 0.6,
-                color: "primary.main",
-              }}
-            >
-              RESEARCHING
-            </Typography>
-            <Typography variant="body2" noWrap title={liveGoal}>
-              {liveGoal}
-            </Typography>
-          </Box>
-        </Stack>
-      )}
-
-      {runs.length === 0 || !selected ? (
-        <Box
-          sx={{
-            flex: 1,
-            display: "grid",
-            placeItems: "center",
-            px: 3,
-            py: 3,
-            textAlign: "center",
-          }}
-        >
-          <Box>
-            <Typography variant="subtitle2" sx={{ fontWeight: 700, mb: 0.5 }}>
-              No briefs yet
-            </Typography>
-            <Typography
-              variant="body2"
-              color="text.secondary"
-              sx={{ maxWidth: 360, mx: "auto" }}
-            >
-              {liveGoal
-                ? "The brief will land here when the run finishes."
-                : "Finished research answers appear here. Select a brief to read the full result."}
-            </Typography>
-          </Box>
         </Box>
-      ) : (
-        <Box
+      </Paper>
+    );
+  }
+
+  return (
+    <Box sx={{ height: "100%", container: "briefs / inline-size" }}>
+      <Box
+        sx={{
+          display: "grid",
+          height: "100%",
+          gridTemplateRows: "minmax(0, 1fr)",
+          gridTemplateColumns: "minmax(0, 1fr)",
+          gap: 2,
+          [split]: {
+            gridTemplateColumns: "clamp(300px, 29%, 360px) minmax(0, 1fr)",
+          },
+        }}
+      >
+        <Paper
+          component="nav"
+          aria-label="Briefs"
+          variant="outlined"
           sx={{
-            flex: 1,
+            display: listOpen ? "flex" : "none",
+            [split]: { display: "flex" },
+            flexDirection: "column",
+            borderRadius: 2,
+            minWidth: 0,
             minHeight: 0,
-            display: "grid",
-            gridTemplateColumns: {
-              xs: "1fr",
-              sm: "minmax(200px, 232px) minmax(0, 1fr)",
-            },
-            gridTemplateRows: {
-              xs: "minmax(160px, 32%) minmax(0, 1fr)",
-              sm: "minmax(0, 1fr)",
-            },
           }}
         >
-          {/* Navigator — filter + goal list */}
-          <Box
-            sx={{
-              borderRight: { sm: "1px solid" },
-              borderBottom: { xs: "1px solid", sm: "none" },
-              borderColor: "divider",
-              minWidth: 0,
-              bgcolor: dark ? "rgba(0,0,0,0.22)" : "rgba(0,0,0,0.02)",
-              display: "flex",
-              flexDirection: "column",
-              minHeight: 0,
-            }}
-          >
-            <Box
-              sx={{
-                px: 1,
-                pt: 1,
-                pb: 0.85,
-                borderBottom: "1px solid",
-                borderColor: "divider",
-                flexShrink: 0,
-              }}
-            >
-              <Tooltip title={AGENT_HELP.briefFilter} arrow placement="right">
-                <TextField
-                  size="small"
-                  fullWidth
-                  value={filterQuery}
-                  onChange={(e) => setFilterQuery(e.target.value)}
-                  placeholder="Filter briefs…"
-                  inputProps={{ "aria-label": "Filter briefs" }}
-                  InputProps={{
-                    startAdornment: (
-                      <InputAdornment position="start">
-                        <SearchIcon
-                          sx={{ fontSize: 16, color: "text.secondary" }}
-                        />
-                      </InputAdornment>
-                    ),
-                    endAdornment: filterQuery ? (
-                      <InputAdornment position="end">
-                        <IconButton
-                          size="small"
-                          aria-label="Clear filter text"
-                          onClick={() => setFilterQuery("")}
-                          edge="end"
-                        >
-                          <ClearFilterIcon sx={{ fontSize: 14 }} />
-                        </IconButton>
-                      </InputAdornment>
-                    ) : undefined,
-                  }}
-                  sx={{
-                    mb: 0.85,
-                    "& .MuiOutlinedInput-root": {
-                      borderRadius: 1.25,
-                      bgcolor: dark
-                        ? "rgba(255,255,255,0.03)"
-                        : "background.paper",
-                    },
-                    "& .MuiOutlinedInput-input": {
-                      py: 0.7,
-                      fontSize: "0.8rem",
-                    },
-                  }}
-                />
-              </Tooltip>
-              <ToggleButtonGroup
-                exclusive
-                size="small"
-                fullWidth
-                value={statusFilter}
-                onChange={(_, next: BriefStatusFilter | null) => {
-                  if (next) setStatusFilter(next);
-                }}
-                aria-label="Filter by brief status"
-                sx={{
-                  "& .MuiToggleButton-root": {
-                    py: 0.35,
-                    px: 0.5,
-                    textTransform: "none",
-                    fontSize: "0.72rem",
-                    fontWeight: 700,
-                    borderRadius: "8px !important",
-                    borderColor: "divider",
-                  },
-                }}
+          <Box sx={{ p: 2, pt: 1.25, borderBottom: 1, borderColor: "divider" }}>
+            <Stack direction="row" alignItems="center" gap={1} mb={1.25}>
+              <Typography variant="h4" component="h2">
+                Briefs
+              </Typography>
+              <Typography
+                variant="body2"
+                color="text.secondary"
+                sx={{ flex: 1 }}
               >
-                <ToggleButton value="all">All</ToggleButton>
-                <ToggleButton value="complete">Done</ToggleButton>
-                <ToggleButton value="partial">Partial</ToggleButton>
-              </ToggleButtonGroup>
-            </Box>
-
-            <Box ref={listRef} sx={{ flex: 1, minHeight: 0, overflow: "auto" }}>
-              {filteredRuns.length === 0 ? (
-                <Box sx={{ px: 1.5, py: 2.5, textAlign: "center" }}>
-                  <Typography
-                    variant="caption"
-                    color="text.secondary"
-                    sx={{ display: "block", mb: 1, lineHeight: 1.4 }}
-                  >
-                    No briefs match this filter.
-                  </Typography>
-                  <Button
+                {filterActive
+                  ? `${filteredRuns.length} of ${runs.length}`
+                  : runs.length}
+              </Typography>
+              {onClear && (
+                <Tooltip title="Clear session briefs">
+                  <IconButton
                     size="small"
                     onClick={() => {
-                      setFilterQuery("");
-                      setStatusFilter("all");
+                      clearFilter();
+                      onClear();
                     }}
-                    sx={{ textTransform: "none", fontWeight: 650 }}
+                    aria-label="Clear briefs"
                   >
-                    Clear filter
-                  </Button>
-                </Box>
-              ) : (
-                <List disablePadding dense>
-                  {filteredRuns.map((run) => {
-                    const active = run.id === selected.id;
-                    const partial = isPartial(run.answer);
-                    return (
+                    <ClearIcon fontSize="small" />
+                  </IconButton>
+                </Tooltip>
+              )}
+              <IconButton
+                aria-label="Back to brief"
+                onClick={() => setListOpen(false)}
+                sx={narrowOnly}
+              >
+                <CloseIcon fontSize="small" />
+              </IconButton>
+            </Stack>
+            <Tooltip
+              title={AGENT_HELP.briefFilter}
+              describeChild
+              disableInteractive
+              placement="right"
+            >
+              <TextField
+                size="small"
+                variant="outlined"
+                fullWidth
+                value={filterQuery}
+                onChange={(e) => setFilterQuery(e.target.value)}
+                placeholder="Filter briefs…"
+                inputProps={{ "aria-label": "Filter briefs" }}
+                InputProps={{
+                  startAdornment: (
+                    <InputAdornment position="start">
+                      <SearchIcon fontSize="small" />
+                    </InputAdornment>
+                  ),
+                  endAdornment: filterQuery ? (
+                    <InputAdornment position="end">
+                      <IconButton
+                        size="small"
+                        aria-label="Clear filter text"
+                        onClick={() => setFilterQuery("")}
+                        edge="end"
+                      >
+                        <CloseIcon fontSize="small" />
+                      </IconButton>
+                    </InputAdornment>
+                  ) : undefined,
+                }}
+                sx={{
+                  mb: 1.5,
+                  "& input::placeholder": {
+                    color: "text.secondary",
+                    opacity: 1,
+                  },
+                }}
+              />
+            </Tooltip>
+            <ToggleButtonGroup
+              exclusive
+              color="primary"
+              size="small"
+              fullWidth
+              value={statusFilter}
+              onChange={(_, next: BriefStatusFilter | null) => {
+                if (next) setStatusFilter(next);
+              }}
+              aria-label="Filter by brief status"
+              sx={{
+                "& .MuiToggleButton-root": {
+                  py: 0.5,
+                  px: 0.25,
+                  fontSize: 14,
+                  fontWeight: 600,
+                  borderColor: "divider",
+                },
+              }}
+            >
+              <ToggleButton value="all">All</ToggleButton>
+              <ToggleButton value="complete">Done</ToggleButton>
+              <ToggleButton value="partial">Partial</ToggleButton>
+            </ToggleButtonGroup>
+          </Box>
+          <Box
+            ref={listRef}
+            sx={{
+              position: "relative",
+              flex: 1,
+              minHeight: 0,
+              overflow: "auto",
+              p: 1,
+            }}
+          >
+            {filteredRuns.length === 0 ? (
+              <Box sx={{ py: 2, textAlign: "center" }}>
+                <Typography color="text.secondary">
+                  No briefs match this filter.
+                </Typography>
+                <Button onClick={clearFilter}>Clear filter</Button>
+              </Box>
+            ) : (
+              <List disablePadding sx={{ position: "static" }}>
+                {filteredRuns.map((run) => {
+                  const active = run.id === selected.id;
+                  return (
+                    <li key={run.id}>
                       <ListItemButton
-                        key={run.id}
+                        ref={active ? activeRef : undefined}
                         selected={active}
+                        aria-current={active ? "true" : undefined}
                         data-brief-id={run.id}
-                        onClick={() => setSelectedId(run.id)}
+                        onClick={() => selectRun(run)}
                         sx={{
                           display: "block",
-                          py: 1.1,
-                          px: 1.25,
-                          minWidth: 0,
+                          mx: 0,
+                          my: 0.5,
+                          px: 1.5,
+                          py: 1.5,
                           borderLeft: "3px solid",
-                          borderColor: active
-                            ? partial
-                              ? "warning.main"
-                              : "primary.main"
-                            : "transparent",
-                          "&.Mui-selected": {
-                            bgcolor: dark
-                              ? "rgba(56,189,248,0.07)"
-                              : "rgba(25,118,210,0.05)",
-                          },
+                          borderColor: active ? "primary.main" : "transparent",
                         }}
                       >
                         <Typography
-                          variant="body2"
                           title={run.goal}
                           sx={{
-                            fontWeight: active ? 700 : 600,
-                            lineHeight: 1.35,
+                            fontSize: 15,
+                            fontWeight: active ? 660 : 560,
+                            lineHeight: 1.45,
+                            overflowWrap: "anywhere",
                             overflow: "hidden",
                             display: "-webkit-box",
-                            WebkitLineClamp: 2,
+                            WebkitLineClamp: 3,
                             WebkitBoxOrient: "vertical",
-                            whiteSpace: "normal",
-                            color: "text.primary",
+                            mb: 0.75,
                           }}
                         >
                           {run.goal}
                         </Typography>
-                        <Stack
-                          direction="row"
-                          spacing={0.75}
-                          alignItems="center"
-                          sx={{ mt: 0.45, minWidth: 0 }}
-                        >
-                          <Box
-                            sx={{
-                              width: 6,
-                              height: 6,
-                              borderRadius: "50%",
-                              flexShrink: 0,
-                              bgcolor: partial
-                                ? "warning.main"
-                                : "success.main",
-                            }}
-                          />
-                          <Typography
-                            variant="caption"
-                            color="text.secondary"
-                            sx={{
-                              overflow: "hidden",
-                              textOverflow: "ellipsis",
-                              whiteSpace: "nowrap",
-                              fontVariantNumeric: "tabular-nums",
-                            }}
-                          >
-                            {partial ? "Partial" : "Complete"} ·{" "}
-                            {run.steps || 0} steps · {formatWhen(run.at)}
-                          </Typography>
-                        </Stack>
+                        <BriefMeta run={run} />
                       </ListItemButton>
-                    );
-                  })}
-                </List>
-              )}
-            </Box>
+                    </li>
+                  );
+                })}
+              </List>
+            )}
           </Box>
+        </Paper>
 
-          {/* Reader / response card */}
-          <Box
+        <Paper
+          variant="outlined"
+          sx={{
+            display: listOpen ? "none" : "flex",
+            [split]: { display: "flex" },
+            flexDirection: "column",
+            minHeight: 0,
+            minWidth: 0,
+            borderRadius: 2,
+            containerType: "inline-size",
+          }}
+        >
+          <Stack
+            direction="row"
+            alignItems="center"
+            flexWrap="wrap"
+            gap={0.5}
             sx={{
-              display: "flex",
-              flexDirection: "column",
-              minHeight: 0,
-              minWidth: 0,
+              px: 1.5,
+              py: 1.25,
+              borderBottom: 1,
+              borderColor: "divider",
+              "& .MuiButton-root": { fontSize: 14, px: 1.25, py: 0.75 },
+              [compactActions]: {
+                px: 0.75,
+                "& .MuiButton-root": { minWidth: 36, px: 1 },
+                "& .MuiButton-startIcon": { m: 0 },
+                "& .action-label": { display: "none" },
+              },
             }}
           >
-            <Box
-              sx={{
-                px: { xs: 1.5, sm: 2 },
-                py: 1.25,
-                borderBottom: "1px solid",
-                borderColor: "divider",
-                flexShrink: 0,
-                minWidth: 0,
-                bgcolor: "transparent",
-              }}
+            <Button
+              aria-label="Browse briefs"
+              startIcon={<ListIcon />}
+              onClick={() => setListOpen(true)}
+              sx={narrowOnly}
             >
-              <Stack spacing={1} sx={{ minWidth: 0 }}>
-                <Stack
-                  direction={{ xs: "column", sm: "row" }}
-                  spacing={1}
-                  alignItems={{ xs: "stretch", sm: "flex-start" }}
-                  justifyContent="space-between"
-                  sx={{ minWidth: 0 }}
+              <Box
+                component="span"
+                sx={{
+                  ml: 0.5,
+                  "@container (max-width: 335px)": { display: "none" },
+                }}
+              >
+                Briefs
+              </Box>
+            </Button>
+            <Stack direction="row" alignItems="center" sx={{ mr: "auto" }}>
+              <IconButton
+                aria-label="Previous brief"
+                disabled={position <= 0}
+                onClick={() => selectRun(filteredRuns[position - 1])}
+              >
+                <PreviousIcon fontSize="small" />
+              </IconButton>
+              {position < 0 ? (
+                <Button size="small" onClick={clearFilter}>
+                  Clear filter
+                </Button>
+              ) : (
+                <Typography
+                  variant="body2"
+                  color="text.secondary"
+                  sx={{ fontVariantNumeric: "tabular-nums" }}
                 >
-                  <Box sx={{ minWidth: 0, flex: 1 }}>
-                    <Typography
-                      variant="subtitle1"
-                      title={selected.goal}
-                      sx={{
-                        fontWeight: 750,
-                        letterSpacing: "-0.02em",
-                        lineHeight: 1.3,
-                        fontSize: "1.35rem",
-                      }}
-                    >
-                      {selected.goal}
-                    </Typography>
-                    <Typography
-                      variant="caption"
-                      color="text.secondary"
-                      sx={{
-                        mt: 0.35,
-                        display: "block",
-                        fontVariantNumeric: "tabular-nums",
-                      }}
-                    >
-                      {isPartial(selected.answer) ? "Partial" : "Complete"}
-                      {" · "}
-                      {selected.steps || 0} steps
-                      {" · "}
-                      {formatWhen(selected.at)}
-                    </Typography>
-                  </Box>
-
-                  <Stack
-                    direction="row"
-                    spacing={0.5}
-                    flexShrink={0}
-                    alignItems="center"
-                    justifyContent={{ xs: "flex-end", sm: "flex-start" }}
-                    flexWrap="wrap"
-                    useFlexGap
-                  >
-                    {onReuseGoal && (
-                      <Tooltip title="Reuse objective">
-                        {narrow ? (
-                          <IconButton
-                            size="small"
-                            onClick={() => onReuseGoal(selected.goal)}
-                          >
-                            <ReuseIcon fontSize="small" />
-                          </IconButton>
-                        ) : (
-                          <Button
-                            size="small"
-                            startIcon={<ReuseIcon />}
-                            onClick={() => onReuseGoal(selected.goal)}
-                            sx={{
-                              textTransform: "none",
-                              fontWeight: 650,
-                              borderRadius: 1.5,
-                            }}
-                          >
-                            Reuse
-                          </Button>
-                        )}
-                      </Tooltip>
-                    )}
-                    <Tooltip title={copied ? "Copied" : "Copy brief"}>
-                      {narrow ? (
-                        <IconButton size="small" onClick={handleCopy}>
-                          <CopyIcon fontSize="small" />
-                        </IconButton>
-                      ) : (
-                        <Button
-                          size="small"
-                          startIcon={<CopyIcon />}
-                          onClick={handleCopy}
-                          sx={{
-                            textTransform: "none",
-                            fontWeight: 650,
-                            borderRadius: 1.5,
-                          }}
-                        >
-                          {copied ? "Copied" : "Copy"}
-                        </Button>
-                      )}
-                    </Tooltip>
-                    {onAskFollowUp && (
-                      <Tooltip title={AGENT_HELP.askFollowUp}>
-                        {narrow ? (
-                          <IconButton
-                            size="small"
-                            color="primary"
-                            onClick={() => onAskFollowUp(selected)}
-                          >
-                            <ChatIcon fontSize="small" />
-                          </IconButton>
-                        ) : (
-                          <Button
-                            size="small"
-                            variant="contained"
-                            startIcon={<ChatIcon />}
-                            onClick={() => onAskFollowUp(selected)}
-                            sx={{
-                              textTransform: "none",
-                              fontWeight: 700,
-                              borderRadius: 1.5,
-                              whiteSpace: "nowrap",
-                            }}
-                          >
-                            Follow-up
-                          </Button>
-                        )}
-                      </Tooltip>
-                    )}
-                  </Stack>
-                </Stack>
-              </Stack>
-            </Box>
-
-            <Box
-              sx={{
-                flex: 1,
-                minHeight: 0,
-                overflow: "auto",
-                px: { xs: 2, sm: 3.5 },
-                py: { xs: 2, sm: 3 },
-              }}
-            >
-              <AnimatePresence mode="wait">
-                <Box
-                  key={selected.id}
-                  component={motion.div}
-                  initial={{ opacity: 0, y: 4 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0 }}
-                  transition={{ duration: 0.18 }}
-                  sx={{ maxWidth: 920 }}
+                  {position + 1} / {filteredRuns.length}
+                </Typography>
+              )}
+              <IconButton
+                aria-label="Next brief"
+                disabled={position + 1 >= filteredRuns.length}
+                onClick={() => selectRun(filteredRuns[position + 1])}
+              >
+                <NextIcon fontSize="small" />
+              </IconButton>
+            </Stack>
+            {onReuseGoal && (
+              <Tooltip title="Reuse objective" disableInteractive>
+                <Button
+                  aria-label="Reuse objective"
+                  startIcon={<ReuseIcon />}
+                  onClick={() => onReuseGoal(selected.goal)}
+                  sx={{ color: "text.primary" }}
                 >
-                  <Box sx={markdownSx}>
-                    <ReactMarkdown remarkPlugins={[remarkGfm]}>
-                      {formattedAnswer}
-                    </ReactMarkdown>
-                  </Box>
-
-                  {sourceIds.length > 0 && (
-                    <Box sx={{ mt: 2.5 }}>
-                      <Typography
-                        variant="caption"
-                        color="text.secondary"
-                        sx={{
-                          fontWeight: 700,
-                          letterSpacing: 0.4,
-                          textTransform: "uppercase",
-                          mb: 0.75,
-                          display: "block",
-                        }}
-                      >
-                        Sources · {sourceIds.length}
-                      </Typography>
-                      <Stack
-                        direction="row"
-                        spacing={0.75}
-                        useFlexGap
-                        flexWrap="wrap"
-                      >
-                        {sourceIds.map((id) => (
-                          <Chip
-                            key={id}
-                            size="small"
-                            variant="outlined"
-                            label={shortId(id)}
-                            title={id}
-                            sx={{
-                              height: 24,
-                              borderRadius: 1.25,
-                              fontFamily:
-                                "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
-                              fontSize: "0.78rem",
-                              fontWeight: 650,
-                            }}
-                          />
-                        ))}
-                      </Stack>
-                    </Box>
-                  )}
-                </Box>
-              </AnimatePresence>
-            </Box>
-          </Box>
-        </Box>
-      )}
-    </Paper>
+                  <span className="action-label">Reuse</span>
+                </Button>
+              </Tooltip>
+            )}
+            <Tooltip title={copyFeedback || "Copy brief"} disableInteractive>
+              <Button
+                aria-label={copyFeedback || "Copy brief"}
+                startIcon={<CopyIcon />}
+                onClick={handleCopy}
+                sx={{ color: "text.primary" }}
+              >
+                <span className="action-label" aria-live="polite">
+                  {copyFeedback || "Copy"}
+                </span>
+              </Button>
+            </Tooltip>
+            {onAskFollowUp && (
+              <Tooltip title={AGENT_HELP.askFollowUp} disableInteractive>
+                <Button
+                  aria-label="Ask follow-up"
+                  variant="outlined"
+                  startIcon={<ChatIcon />}
+                  onClick={() => onAskFollowUp(selected)}
+                >
+                  <span className="action-label">Follow-up</span>
+                </Button>
+              </Tooltip>
+            )}
+          </Stack>
+          <BriefArticle
+            key={selected.id}
+            run={selected}
+            sourceNames={sourceNames}
+          />
+        </Paper>
+      </Box>
+    </Box>
   );
 };
 

@@ -13,14 +13,16 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import JSONResponse
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.types import ASGIApp
 
-from app.api.deps import get_current_user, get_db
+from app.api.deps import get_db, require_admin
 from app.api.v1.api import api_router
 from app.core.cache import cache_service
 from app.core.config import settings
-from app.core.monitoring import MonitoringRoute, metrics_endpoint
+from app.core.monitoring import MonitoringMiddleware, metrics_endpoint
 from app.core.secrets_vault import VaultProvider, init_secrets_vault
 from app.core.siem_export import SIEMProvider, get_siem_exporter, init_siem_exporter
 from app.db.session import async_engine
@@ -32,7 +34,6 @@ from app.middleware.telemetry import TelemetryMiddleware
 # from app.api.v1.endpoints import chat, bulk_upload  # Temporarily disabled
 from app.middleware.timeout import RequestTimeoutMiddleware
 from app.models.base import Base
-from app.models.user import User
 from app.services.search.elasticsearch_service import close_elasticsearch_service
 from app.services.search.qdrant_service import close_qdrant_service
 
@@ -176,8 +177,16 @@ async def lifespan(app: FastAPI):
     await async_engine.dispose()
 
 
-# Create FastAPI app
-app = FastAPI(
+METRICS_PATH = f"{settings.API_PREFIX}/metrics"
+
+
+class MonitoredFastAPI(FastAPI):
+    def build_middleware_stack(self) -> ASGIApp:
+        # Wrap ServerErrorMiddleware too, so even unhandled errors use the status sent.
+        return MonitoringMiddleware(super().build_middleware_stack(), METRICS_PATH)
+
+
+app = MonitoredFastAPI(
     title=settings.APP_NAME,
     version=settings.APP_VERSION,
     openapi_url=f"{settings.API_PREFIX}/openapi.json",
@@ -186,8 +195,6 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# Enable per-route Prometheus metrics collection for all endpoints
-app.router.route_class = MonitoringRoute
 
 # Add middleware - Enhanced CORS for production
 app.add_middleware(
@@ -239,7 +246,7 @@ app.include_router(api_router, prefix=settings.API_PREFIX)
 
 # Prometheus metrics endpoint
 app.add_api_route(
-    f"{settings.API_PREFIX}/metrics",
+    METRICS_PATH,
     metrics_endpoint,
     methods=["GET"],
     tags=["Monitoring"],
@@ -298,10 +305,8 @@ async def health_check():
     }
 
 
-@app.get("/health/detailed")
-async def detailed_health_check(
-    db: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user)
-):
+@app.get("/health/detailed", dependencies=[Depends(require_admin)])
+async def detailed_health_check(db: AsyncSession = Depends(get_db)):
     """Detailed health check for monitoring systems"""
     import time
 
@@ -317,29 +322,24 @@ async def detailed_health_check(
 
     # Database health check
     try:
-        result = await db.execute("SELECT 1")
+        result = await db.execute(text("SELECT 1"))
         result.scalar_one()
         health_status["services"]["database"] = {
             "status": "healthy",
             "response_time": time.time() - start_time,
         }
-    except Exception as e:
+    except Exception:
         health_status["status"] = "unhealthy"
-        health_status["services"]["database"] = {"status": "unhealthy", "error": str(e)}
+        health_status["services"]["database"] = {"status": "unhealthy"}
 
     # Cache health check
     try:
         await cache_service.ping()
         health_status["services"]["cache"] = {"status": "healthy"}
-    except Exception as e:
-        health_status["services"]["cache"] = {"status": "unhealthy", "error": str(e)}
+    except Exception:
+        health_status["services"]["cache"] = {"status": "unhealthy"}
 
-    # Search services health check
-    try:
-        # Add Elasticsearch/Weaviate health checks when implemented
-        health_status["services"]["search"] = {"status": "not_implemented"}
-    except Exception as e:
-        health_status["services"]["search"] = {"status": "unhealthy", "error": str(e)}
+    health_status["services"]["search"] = {"status": "not_implemented"}
 
     return health_status
 

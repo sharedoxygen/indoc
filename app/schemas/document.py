@@ -1,10 +1,12 @@
 """
 Document schemas
 """
-from pydantic import BaseModel, Field, ConfigDict
-from typing import Optional, List, Union
-from datetime import datetime
+
 import uuid
+from datetime import datetime
+from typing import List, Optional, Union
+
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class DocumentBase(BaseModel):
@@ -30,6 +32,7 @@ class DocumentResponse(DocumentBase):
     file_size: int
     status: str
     virus_scan_status: str
+    can_edit: bool = False
     full_text: str | None = None
     created_at: datetime
     updated_at: datetime

@@ -1,23 +1,25 @@
 """
 Security utilities for authentication, authorization, and encryption
 """
+
+import base64
+import logging
 from datetime import datetime, timedelta
-from typing import Optional, Dict, Any
+from typing import Any, Dict, Optional
+from urllib.parse import urlsplit
+
+from cryptography.fernet import Fernet
+from fastapi import Depends, HTTPException, status
+from fastapi.security import OAuth2PasswordBearer
 from jose import JWTError, jwt
 from passlib.context import CryptContext
-from cryptography.fernet import Fernet
-from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
-import base64
-import os
-from fastapi import HTTPException, status, Depends
-from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
-from app.models.user import User
 from app.db.session import get_db
+from app.models.user import User
 
+logger = logging.getLogger(__name__)
 
 # Password hashing
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
@@ -28,14 +30,14 @@ oauth2_scheme = OAuth2PasswordBearer(tokenUrl=f"{settings.API_PREFIX}/auth/login
 
 class FieldEncryption:
     """Handle field-level encryption for sensitive data"""
-    
+
     def __init__(self):
         # Import here to avoid circular imports
         from app.core.key_management import key_manager
-        
+
         # Get production-grade encryption key
         encryption_key = key_manager.get_or_create_field_encryption_key()
-        
+
         try:
             # Key should be base64 encoded
             key_bytes = base64.urlsafe_b64decode(encryption_key.encode())
@@ -45,14 +47,16 @@ class FieldEncryption:
             # Fallback: generate new key for this session only
             key = Fernet.generate_key()
             self.cipher = Fernet(key)
-            logger.warning("Using temporary encryption key - data may not be recoverable!")
-    
+            logger.warning(
+                "Using temporary encryption key - data may not be recoverable!"
+            )
+
     def encrypt(self, data: str) -> str:
         """Encrypt a string"""
         if not settings.ENABLE_FIELD_ENCRYPTION:
             return data
         return self.cipher.encrypt(data.encode()).decode()
-    
+
     def decrypt(self, encrypted_data: str) -> str:
         """Decrypt a string"""
         if not settings.ENABLE_FIELD_ENCRYPTION:
@@ -76,24 +80,25 @@ def get_password_hash(password: str) -> str:
 def create_access_token(
     data: Dict[str, Any],
     expires_delta: Optional[timedelta] = None,
-    token_type: str = "access"
+    token_type: str = "access",
 ) -> str:
     """Create a JWT access token"""
     import uuid
+
     to_encode = data.copy()
     if expires_delta:
         expire = datetime.utcnow() + expires_delta
     else:
         expire = datetime.utcnow() + timedelta(minutes=settings.JWT_EXPIRATION_MINUTES)
-    
+
     # Add unique JWT ID for revocation tracking
     jti = str(uuid.uuid4())
-    to_encode.update({
-        "exp": expire,
-        "jti": jti,
-        "type": token_type  # "access" or "refresh"
-    })
-    encoded_jwt = jwt.encode(to_encode, settings.JWT_SECRET_KEY, algorithm=settings.JWT_ALGORITHM)
+    to_encode.update(
+        {"exp": expire, "jti": jti, "type": token_type}  # "access" or "refresh"
+    )
+    encoded_jwt = jwt.encode(
+        to_encode, settings.JWT_SECRET_KEY, algorithm=settings.JWT_ALGORITHM
+    )
     return encoded_jwt
 
 
@@ -103,14 +108,16 @@ def create_refresh_token(user_id: int, role: str) -> str:
     return create_access_token(
         data={"sub": str(user_id), "role": role},
         expires_delta=expires_delta,
-        token_type="refresh"
+        token_type="refresh",
     )
 
 
 def decode_token(token: str) -> Dict[str, Any]:
     """Decode and verify a JWT token"""
     try:
-        payload = jwt.decode(token, settings.JWT_SECRET_KEY, algorithms=[settings.JWT_ALGORITHM])
+        payload = jwt.decode(
+            token, settings.JWT_SECRET_KEY, algorithms=[settings.JWT_ALGORITHM]
+        )
         return payload
     except JWTError:
         raise HTTPException(
@@ -125,12 +132,12 @@ async def is_token_revoked(jti: str, db: AsyncSession) -> bool:
     # TEMPORARILY DISABLED: Skip token revocation check to avoid transaction issues
     # The revoked_tokens table may not exist yet
     return False
-    
+
     # Original implementation commented out:
     # try:
     #     from sqlalchemy import select
     #     from app.models.token_revocation import RevokedToken
-    #     
+    #
     #     result = await db.execute(
     #         select(RevokedToken).where(RevokedToken.jti == jti)
     #     )
@@ -148,8 +155,7 @@ async def is_token_revoked(jti: str, db: AsyncSession) -> bool:
 
 
 async def get_current_user(
-    token: str = Depends(oauth2_scheme),
-    db: AsyncSession = Depends(get_db)
+    token: str = Depends(oauth2_scheme), db: AsyncSession = Depends(get_db)
 ) -> User:
     """Get the current authenticated user"""
     credentials_exception = HTTPException(
@@ -157,16 +163,16 @@ async def get_current_user(
         detail="Could not validate credentials",
         headers={"WWW-Authenticate": "Bearer"},
     )
-    
+
     try:
         payload = decode_token(token)
         email: str = payload.get("sub")
         jti: str = payload.get("jti")
         token_type: str = payload.get("type", "access")
-        
+
         if email is None:
             raise credentials_exception
-        
+
         # Only check token revocation if jti is present (new tokens have it)
         # This allows backward compatibility with older tokens
         if jti:
@@ -177,7 +183,7 @@ async def get_current_user(
                     detail="Token has been revoked",
                     headers={"WWW-Authenticate": "Bearer"},
                 )
-        
+
         # Only accept access tokens (not refresh tokens)
         if token_type != "access":
             raise HTTPException(
@@ -189,12 +195,14 @@ async def get_current_user(
         raise
     except JWTError:
         raise credentials_exception
-    
+
     # Get user from database by email with RBAC relationships eagerly loaded
     from sqlalchemy import select
     from sqlalchemy.orm import selectinload
-    from app.models.role import UserRole as UserRoleModel, Role, RolePermission, Permission
-    
+
+    from app.models.role import Role, RolePermission
+    from app.models.role import UserRole as UserRoleModel
+
     result = await db.execute(
         select(User)
         .where(User.email == email)
@@ -206,24 +214,41 @@ async def get_current_user(
         )
     )
     user = result.scalar_one_or_none()
-    
+
     if user is None:
         raise credentials_exception
-    
+
     return user
+
+
+def display_service_url(url: str) -> str:
+    """Remove userinfo and query secrets before returning a configured URL to the browser."""
+    try:
+        parts = urlsplit(url)
+        if not parts.hostname or parts.scheme not in {
+            "http",
+            "https",
+            "redis",
+            "rediss",
+        }:
+            return ""
+        return parts._replace(
+            netloc=parts.netloc.rsplit("@", 1)[-1], query="", fragment=""
+        ).geturl()
+    except ValueError:
+        return ""
 
 
 class RBACChecker:
     """Role-based access control checker"""
-    
+
     def __init__(self, allowed_roles: list):
         self.allowed_roles = allowed_roles
-    
+
     async def __call__(self, current_user: User = Depends(get_current_user)) -> User:
-        if current_user.role not in self.allowed_roles:
+        if not current_user.is_active or current_user.role not in self.allowed_roles:
             raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Insufficient permissions"
+                status_code=status.HTTP_403_FORBIDDEN, detail="Insufficient permissions"
             )
         return current_user
 

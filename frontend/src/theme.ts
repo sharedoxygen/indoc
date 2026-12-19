@@ -1,6 +1,12 @@
 import { alpha, createTheme } from "@mui/material/styles";
 import type { PaletteMode } from "@mui/material";
 
+export const researchBannerColors = {
+  background: { light: "#0d2544", dark: "#101f36" },
+  label: "#a2d2ff",
+  accent: "#62bdff",
+} as const;
+
 export function createAppTheme(mode: PaletteMode) {
   const dark = mode === "dark";
   const ink = dark ? "#f8fafc" : "#0f172a";
@@ -77,7 +83,8 @@ export function createAppTheme(mode: PaletteMode) {
         letterSpacing: "-0.01em",
       },
       body1: { fontSize: "0.9375rem", lineHeight: 1.6 },
-      body2: { fontSize: "0.8125rem", lineHeight: 1.5 },
+      body2: { fontSize: "0.875rem", lineHeight: 1.5 },
+      caption: { fontSize: "0.8125rem", lineHeight: 1.5 },
       button: {
         fontWeight: 600,
         textTransform: "none",
@@ -98,7 +105,7 @@ export function createAppTheme(mode: PaletteMode) {
       MuiButton: {
         defaultProps: { disableElevation: true },
         styleOverrides: {
-          root: { borderRadius: 8, padding: "8px 16px", fontSize: "0.8125rem" },
+          root: { borderRadius: 8, padding: "8px 16px", fontSize: "0.875rem" },
           sizeLarge: {
             fontSize: "0.9375rem",
             padding: "11px 20px",
@@ -137,8 +144,8 @@ export function createAppTheme(mode: PaletteMode) {
             borderRadius: 8,
             margin: "2px 6px",
             "&.Mui-selected": {
-              color: blue,
-              backgroundColor: alpha(blue, dark ? 0.15 : 0.085),
+              color: dark ? "#aed1ff" : "#164ec6",
+              backgroundColor: alpha(blue, dark ? 0.15 : 0.09),
               "&:hover": { backgroundColor: alpha(blue, dark ? 0.22 : 0.13) },
             },
             "&:hover": { backgroundColor: alpha(secondaryText, 0.07) },

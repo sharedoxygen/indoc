@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.dlp import DLPPolicy, ExportAction, Watermarker, export_limiter
-from app.core.document_scope import get_effective_document_ids, is_grant_restricted
+from app.core.document_scope import get_effective_document_ids
 from app.core.security import (
     get_current_user,
     require_admin,
@@ -38,6 +38,34 @@ router = APIRouter()
 
 document_processor = DocumentProcessor()
 virus_scanner = VirusScanner()
+
+
+def _can_edit_document(user: User, document: Document) -> bool:
+    return (
+        user.role in (UserRole.ADMIN, UserRole.REVIEWER)
+        or document.uploaded_by == user.id
+    )
+
+
+async def _require_document_read(
+    db: AsyncSession, user: User, document: Document
+) -> None:
+    # Direct links and downloads must respect the same tenant, grants and clearance as /list.
+    if (
+        user.role != UserRole.ADMIN
+        and user.tenant_id
+        and document.tenant_id not in (None, user.tenant_id)
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN, detail="Access denied"
+        )
+    allowed_ids = await get_effective_document_ids(
+        db, user, selected_ids={document.id}, enforce_classification=True
+    )
+    if document.id not in allowed_ids:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN, detail="Access denied"
+        )
 
 
 @router.get("/list")
@@ -73,7 +101,7 @@ async def list_documents(
             Document.file_type,
             Document.file_size,
             Document.status,
-            Document.error_message,
+            Document.folder_path,
             Document.virus_scan_status,
             Document.title,
             Document.description,
@@ -196,8 +224,9 @@ async def list_documents(
                 "file_type": doc.file_type,
                 "file_size": doc.file_size,
                 "status": doc.status,
-                "error_message": doc.error_message,
+                "folder_path": doc.folder_path,
                 "virus_scan_status": doc.virus_scan_status,
+                "can_edit": _can_edit_document(current_user, doc),
                 "title": doc.title,
                 "description": doc.description,
                 "tags": doc.tags,
@@ -286,7 +315,7 @@ async def upload_file(
             return {
                 "error": "File read failed",
                 "message": f"Failed to read uploaded file: {file.filename}",
-                "details": str(e),
+                "details": "Check the file and try again.",
             }
 
         if len(content) == 0:
@@ -402,8 +431,7 @@ async def upload_file(
             await db.rollback()  # Rollback the transaction instead of deleting and committing
             return {
                 "error": "Storage failed",
-                "message": f"Failed to persist file '{file.filename}' to any storage backend",
-                "details": "Local filesystem and object storage both failed",
+                "message": "The file could not be saved. Please try again.",
             }
 
         # Persist object key for future downloads
@@ -429,7 +457,6 @@ async def upload_file(
             return {
                 "error": "Processing queue failed",
                 "message": "File uploaded but processing could not be started",
-                "details": f"Task queue error: {str(e)}",
                 "document_id": str(document.uuid),
                 "status": "uploaded",
             }
@@ -444,23 +471,14 @@ async def upload_file(
             "virus_scan_status": document.virus_scan_status,
             "tenant_id": str(getattr(current_user, "tenant_id", "")),
             "message": f"File '{document.filename}' uploaded successfully and processing started",
-            "details": f"Processing task queued with ID: {async_result.id}",
-            "task_id": async_result.id,
-            "queue": "document_processing",
             "file_size": len(content),
-            "file_hash": file_hash[:16] + "...",
         }
 
-    except Exception as e:
-        import traceback
-
-        logger.error(f"❌ Upload failed with unexpected error: {e}")
-        logger.error(f"Traceback: {traceback.format_exc()}")
+    except Exception:
+        logger.exception("Unexpected upload failure")
         return {
             "error": "Upload failed",
-            "message": f"Unexpected error during upload: {str(e)}",
-            "details": "Please try again or contact support if the problem persists",
-            "traceback": traceback.format_exc(),
+            "message": "Please try again or contact support if the problem persists.",
         }
 
 
@@ -481,22 +499,7 @@ async def get_document(
             status_code=status.HTTP_404_NOT_FOUND, detail="Document not found"
         )
 
-    # Grant-restricted documents stay out of the library unless this user
-    # owns them or holds a grant. Other documents keep the existing role check.
-    if is_grant_restricted(document.custom_metadata):
-        allowed_ids = await get_effective_document_ids(db, current_user)
-        if document.id not in allowed_ids:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN, detail="Access denied"
-            )
-    elif (
-        getattr(current_user.role, "value", current_user.role)
-        not in ["Admin", "Reviewer"]
-        and document.uploaded_by != current_user.id
-    ):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN, detail="Access denied"
-        )
+    await _require_document_read(db, current_user, document)
 
     # Log access
     audit_log = AuditLog(
@@ -510,7 +513,9 @@ async def get_document(
     db.add(audit_log)
     # Will be committed by get_db dependency
 
-    return DocumentResponse.from_orm(document)
+    response = DocumentResponse.model_validate(document)
+    response.can_edit = _can_edit_document(current_user, document)
+    return response
 
 
 @router.post("/scan_all", summary="Trigger virus scan for all documents")
@@ -591,7 +596,8 @@ async def manual_virus_scan(
         document.error_message = f"Virus scan failed: {str(e)}"
         # Will be committed by get_db dependency when exception is raised
         raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e)
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="The virus scan failed.",
         )
 
 
@@ -613,18 +619,14 @@ async def update_document(
             status_code=status.HTTP_404_NOT_FOUND, detail="Document not found"
         )
 
-    # Check access
-    if (
-        getattr(current_user.role, "value", current_user.role)
-        not in ["Admin", "Reviewer"]
-        and document.uploaded_by != current_user.id
-    ):
+    await _require_document_read(db, current_user, document)
+    if not _can_edit_document(current_user, document):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN, detail="Access denied"
         )
 
     # Update fields
-    update_dict = update_data.dict(exclude_unset=True)
+    update_dict = update_data.model_dump(exclude_unset=True)
     for field, value in update_dict.items():
         setattr(document, field, value)
 
@@ -658,7 +660,9 @@ async def update_document(
         except Exception as e:
             logger.warning(f"Failed to queue reindex for {document.uuid}: {e}")
 
-    return DocumentResponse.from_orm(document)
+    response = DocumentResponse.model_validate(document)
+    response.can_edit = True
+    return response
 
 
 @router.post("/folder/delete")
@@ -719,7 +723,11 @@ async def delete_folder_from_indoc(
         except Exception as e:
             logger.error(f"Folder delete failed for {doc.uuid} under {path}: {e}")
             failed.append(
-                {"uuid": str(doc.uuid), "filename": doc.filename, "error": str(e)}
+                {
+                    "uuid": str(doc.uuid),
+                    "filename": doc.filename,
+                    "error": "Delete failed",
+                }
             )
 
     # Folder-level audit (per-doc audits already written by atomic deletion)
@@ -797,7 +805,11 @@ async def delete_document(
             "success": True,
             "message": result["message"],
             "document_id": result["document_id"],
-            "audit_trail": result["audit"],
+            **(
+                {"audit_trail": result["audit"]}
+                if current_user.role == UserRole.ADMIN
+                else {}
+            ),
         }
 
     except ValueError as e:
@@ -810,7 +822,7 @@ async def delete_document(
         logger.error(f"❌ Atomic document deletion failed for {document_id}: {e}")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to delete document atomically: {str(e)}",
+            detail="Could not delete the document. Please try again.",
         )
 
 
@@ -850,7 +862,8 @@ async def retry_document(
         document.error_message = f"File not found on disk: {document.storage_path}"
         # Will be committed by get_db dependency when exception is raised
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=document.error_message
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="The original file is unavailable.",
         )
 
     # Reset minimal fields and enqueue processing
@@ -881,10 +894,11 @@ async def retry_document(
             "task_id": async_result.id,
             "queue": "document_processing",
         }
-    except Exception as e:
+    except Exception:
         await db.rollback()
         raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e)
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Could not restart processing.",
         )
 
 
@@ -945,6 +959,8 @@ async def download_document(
             status_code=status.HTTP_404_NOT_FOUND, detail="Document not found"
         )
 
+    await _require_document_read(db, current_user, document)
+
     # DLP Check: Can user export this document?
     can_export, deny_reason = DLPPolicy.can_export(
         current_user, document, ExportAction.DOWNLOAD
@@ -971,23 +987,6 @@ async def download_document(
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=limit_reason
         )
-
-    # Grant-restricted documents follow the same scope as the library list.
-    if is_grant_restricted(document.custom_metadata):
-        allowed_ids = await get_effective_document_ids(db, current_user)
-        if document.id not in allowed_ids:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN, detail="Access denied"
-            )
-    else:
-        user_role_value = getattr(current_user.role, "value", current_user.role)
-        if (
-            user_role_value not in ["Admin", "Manager", "Reviewer"]
-            and document.uploaded_by != current_user.id
-        ):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN, detail="Access denied"
-            )
 
     # Check if file exists locally; if missing try object storage redirect
     file_path = Path(document.storage_path)
@@ -1018,7 +1017,7 @@ async def download_document(
         audit_log = AuditLog(
             user_id=current_user.id,
             user_email=current_user.email,
-            user_role=user_role_value,
+            user_role=getattr(current_user.role, "value", current_user.role),
             action="download",
             resource_type="document",
             resource_id=str(document.uuid),
@@ -1080,14 +1079,7 @@ async def preview_document(
             status_code=status.HTTP_404_NOT_FOUND, detail="Document not found"
         )
 
-    # Check if user can view this document
-    effective_ids = await get_effective_document_ids(
-        db, current_user, enforce_classification=True
-    )
-    if document.id not in effective_ids:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN, detail="Access denied"
-        )
+    await _require_document_read(db, current_user, document)
 
     # Check if file exists locally; if missing try object storage redirect
     file_path = Path(document.storage_path)
@@ -1139,7 +1131,7 @@ async def preview_document(
     # Set headers for inline viewing (not download)
     headers = {
         "Content-Disposition": f'inline; filename="{document.filename}"',
-        "Cache-Control": "public, max-age=3600",  # Cache for 1 hour
+        "Cache-Control": "private, no-store",
     }
 
     return FileResponse(
