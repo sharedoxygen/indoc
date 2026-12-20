@@ -5,6 +5,7 @@ import {
   Dialog,
   DialogActions,
   DialogContent,
+  DialogContentText,
   DialogTitle,
   Drawer,
   IconButton,
@@ -35,17 +36,22 @@ import AgentModePanel, {
 } from "../components/agent/AgentModePanel";
 import { AGENT_HELP } from "../components/agent/agentHelp";
 import { numberedBrief } from "../components/agent/briefAnswer";
+import { useAppSelector } from "../hooks/redux";
 import { useResearchDesk } from "../hooks/useAgentStream";
 
 import {
   acknowledgeBriefNotice,
+  getResearchDeskState,
   setConversationId,
   setCorpus,
   setFollowUpBrief,
   setFollowUpDraft,
   setFollowUpOpen,
 } from "../research/researchDeskSession";
-import { useGetDocumentsQuery } from "../store/api";
+import {
+  useBulkDeleteDocumentsMutation,
+  useGetDocumentsQuery,
+} from "../store/api";
 
 const ChatPage: React.FC = () => {
   const { enqueueSnackbar } = useSnackbar();
@@ -57,6 +63,11 @@ const ChatPage: React.FC = () => {
   const [details, setDetails] = useState<DeskDocument | null>(null);
   const [refineOpen, setRefineOpen] = useState(false);
   const [draftSelection, setDraftSelection] = useState<string[]>([]);
+  const admin = useAppSelector((state) => state.auth.user?.role === "Admin");
+  const [deleteTargets, setDeleteTargets] = useState<DeskDocument[]>([]);
+  const [bulkDelete, { isLoading: deleting }] =
+    useBulkDeleteDocumentsMutation();
+  const requestDelete = admin ? setDeleteTargets : undefined;
   const smallDialog = useMediaQuery("(max-width: 599px), (max-height: 520px)");
   const { currentData, isLoading, refetch } = useGetDocumentsQuery(sourceQuery);
   const availableDocuments = useMemo(
@@ -121,6 +132,43 @@ const ChatPage: React.FC = () => {
     setRefineOpen(false);
   };
 
+  const deleteSelected = async () => {
+    if (!admin || deleting || !deleteTargets.length) return;
+    try {
+      const { deleted } = await bulkDelete(
+        deleteTargets.map((doc) => doc.uuid),
+      ).unwrap();
+      if (!deleted.length) {
+        enqueueSnackbar("Could not delete the selected documents.", {
+          variant: "error",
+        });
+        return;
+      }
+      const removed = new Set(deleted);
+      const remaining = (ids: string[]) => ids.filter((id) => !removed.has(id));
+      // Cancelling the scope editor must not restore a deleted document or
+      // apply unrelated edits to the active research selection.
+      const { documentIds, scopeMode } = getResearchDeskState();
+      setCorpus(remaining(documentIds), scopeMode);
+      setDraftSelection(remaining);
+
+      const failed = deleteTargets.length - removed.size;
+      const message = failed
+        ? `Deleted ${removed.size} of ${deleteTargets.length} documents. ${failed} failed.`
+        : removed.size === 1
+          ? "Document deleted"
+          : `${removed.size} documents deleted`;
+      enqueueSnackbar(message, { variant: failed ? "warning" : "success" });
+    } catch {
+      enqueueSnackbar(
+        "Could not confirm deletion. Check the document list before retrying.",
+        { variant: "error" },
+      );
+    } finally {
+      setDeleteTargets([]);
+    }
+  };
+
   const openFollowUp = (run: AgentRunRecord) => {
     setFollowUpBrief(run);
     setConversationId(null);
@@ -159,6 +207,7 @@ const ChatPage: React.FC = () => {
             selection={selectedDocuments}
             onChange={selectSources}
             onDetails={setDetails}
+            onDelete={requestDelete}
           />
         }
         scopeControls={
@@ -209,6 +258,7 @@ const ChatPage: React.FC = () => {
             selection={draftSelection}
             onChange={setDraftSelection}
             onDetails={setDetails}
+            onDelete={requestDelete}
           />
         </DialogContent>
         <DialogActions sx={{ px: 2, py: 1.5, flexWrap: "wrap" }}>
@@ -222,6 +272,53 @@ const ChatPage: React.FC = () => {
           </Button>
         </DialogActions>
       </Dialog>
+
+      {admin && deleteTargets.length > 0 && (
+        <Dialog
+          open
+          onClose={deleting ? undefined : () => setDeleteTargets([])}
+          maxWidth="sm"
+          fullWidth
+          aria-describedby="delete-sources-description"
+        >
+          <DialogTitle>
+            Delete {deleteTargets.length}{" "}
+            {deleteTargets.length === 1 ? "document" : "documents"}?
+          </DialogTitle>
+          <DialogContent>
+            <DialogContentText id="delete-sources-description">
+              This deletes the listed documents from inDoc for everyone, not
+              just from this brief. This cannot be undone.
+            </DialogContentText>
+            <Box component="ul" sx={{ mb: 0, pl: 3, overflowWrap: "anywhere" }}>
+              {deleteTargets.map((doc) => (
+                <li key={doc.uuid}>
+                  {doc.title && doc.title !== doc.filename
+                    ? `${doc.title} (${doc.filename})`
+                    : doc.filename}
+                </li>
+              ))}
+            </Box>
+          </DialogContent>
+          <DialogActions>
+            <Button
+              autoFocus
+              disabled={deleting}
+              onClick={() => setDeleteTargets([])}
+            >
+              Cancel
+            </Button>
+            <Button
+              color="error"
+              variant="contained"
+              disabled={deleting}
+              onClick={deleteSelected}
+            >
+              {deleting ? "Deleting…" : "Delete"}
+            </Button>
+          </DialogActions>
+        </Dialog>
+      )}
 
       <Drawer
         anchor="right"

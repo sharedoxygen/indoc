@@ -31,6 +31,13 @@ async function workspace(page: Page, role: string) {
 }
 
 for (const role of ['Viewer', 'Manager']) {
+  test(`${role} cannot bulk delete research sources`, async ({ page }) => {
+    await workspace(page, role);
+    await page.goto('/chat');
+    await expect(page.getByRole('checkbox', { name: document.filename })).toBeChecked();
+    await expect(page.getByRole('button', { name: /Delete selected/ })).toHaveCount(0);
+  });
+
   test(`${role} cannot open or request administrative diagnostics`, async ({ page }) => {
     const requests = await workspace(page, role);
     for (const path of ['/admin', '/settings', '/monitoring', '/logs', '/search-inspector']) {
@@ -151,6 +158,124 @@ test('list edits refresh in place and admin deletion requires confirmation', asy
   await confirmation.getByRole('button', { name: 'Delete' }).click();
   await expect(page.getByText('No matching documents')).toBeVisible();
   expect(removed).toBe(true);
+});
+
+test('research bulk delete submits all 42 checked documents once and refreshes the empty desk', async ({ page }) => {
+  await workspace(page, 'Admin');
+  const files = Array.from({ length: 42 }, (_, id) => ({ ...document, id, uuid: crypto.randomUUID(), filename: `Report ${id}.pdf` }));
+  let deleted = false;
+  const requests: string[][] = [];
+  let finish!: () => void;
+  const pending = new Promise<void>(resolve => { finish = resolve; });
+  await page.route('**/api/v1/files/list?*', route => route.fulfill({ json: { documents: deleted ? [] : files } }));
+  await page.route('**/api/v1/files/bulk-action?action=delete', async route => {
+    requests.push(route.request().postDataJSON());
+    await pending;
+    deleted = true;
+    await route.fulfill({ json: { deleted: files.map(file => file.uuid) } });
+  });
+  await page.goto('/chat');
+  await page.getByRole('textbox', { name: 'Research objective' }).fill('Review deadlines');
+  await page.getByRole('button', { name: 'Delete selected (42)' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Delete 42 documents?' });
+  await expect(dialog.getByRole('listitem')).toHaveCount(42);
+  await dialog.getByRole('button', { name: 'Delete' }).click();
+  await page.keyboard.press('Escape');
+  await expect(dialog.getByRole('button', { name: 'Deleting…' })).toBeDisabled();
+  await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeDisabled();
+  finish();
+  await expect(page.getByText('42 documents deleted')).toBeVisible();
+  await expect(page.getByText('No documents are ready for research yet.')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Create brief' })).toBeDisabled();
+  expect(requests).toEqual([files.map(file => file.uuid)]);
+});
+
+test('research bulk delete confirms only checked results and retains failed and hidden selections', async ({ page }) => {
+  await workspace(page, 'Admin');
+  const failed = { ...document, id: 3, uuid: '12382e19-f5da-4fc5-ba62-09a80a847947', filename: 'Renewal terms.pdf' };
+  const unchecked = { ...document, id: 4, uuid: '8fb3fb44-f1ab-4627-86cd-b6c1a6964a28', filename: 'Renewal draft.pdf' };
+  const hidden = { ...document, id: 5, uuid: '1335d439-b187-4a94-ace9-1c841a60ae36', filename: 'Budget.pdf' };
+  let files = [document, failed, unchecked, hidden];
+  const batches: string[][] = [];
+  await page.route('**/api/v1/files/list?*', route => {
+    const search = new URL(route.request().url()).searchParams.get('search') || '';
+    const documents = files.filter(file => file.filename.includes(search));
+    return route.fulfill({ json: { documents, total: documents.length } });
+  });
+  await page.route('**/api/v1/files/bulk-action?action=delete', route => {
+    const request = route.request();
+    if (request.method() !== 'POST' || !request.headers().authorization) return route.fulfill({ status: 403 });
+    batches.push(request.postDataJSON());
+    const deleted = batches.length === 1 ? [uuid] : [failed.uuid];
+    files = files.filter(file => !deleted.includes(file.uuid));
+    return route.fulfill({ json: { deleted } });
+  });
+  await page.goto('/chat');
+  const remove = page.getByRole('button', { name: /Delete selected/ });
+  await expect(remove).toHaveText('Delete selected (4)');
+  await page.getByRole('button', { name: 'Clear selection' }).click();
+  await expect(remove).toBeDisabled();
+  await page.getByRole('button', { name: 'Select all' }).click();
+  await page.getByRole('checkbox', { name: unchecked.filename }).uncheck();
+  const search = page.getByRole('searchbox', { name: 'Search documents' });
+  await search.fill('Renewal');
+  await expect(remove).toHaveText('Delete selected here (2)');
+  await remove.click();
+  const confirm = page.getByRole('dialog', { name: 'Delete 2 documents?' });
+  await expect(confirm).toContainText('cannot be undone');
+  await expect(confirm.getByRole('listitem')).toHaveText([document.filename, failed.filename]);
+  await confirm.getByRole('button', { name: 'Cancel' }).click();
+  expect(batches).toHaveLength(0);
+  await remove.click();
+  await confirm.getByRole('button', { name: 'Delete' }).click();
+  await expect(page.getByText('Deleted 1 of 2 documents. 1 failed.')).toBeVisible();
+  expect(batches).toEqual([[uuid, failed.uuid]]);
+  await expect(page.getByRole('checkbox', { name: document.filename })).toHaveCount(0);
+  await expect(page.getByRole('checkbox', { name: failed.filename })).toBeChecked();
+  await expect(remove).toHaveText('Delete selected here (1)');
+  await remove.click();
+  await page.getByRole('dialog', { name: 'Delete 1 document?' }).getByRole('button', { name: 'Delete' }).click();
+  await expect(remove).toBeDisabled();
+  await search.clear();
+  await expect(page.getByText('1 selected · 2 shown')).toBeVisible();
+  await expect(page.getByRole('checkbox', { name: hidden.filename })).toBeChecked();
+  await expect(page.getByRole('checkbox', { name: unchecked.filename })).not.toBeChecked();
+  expect(batches).toEqual([[uuid, failed.uuid], [failed.uuid]]);
+});
+
+test('cancelling the mobile scope editor preserves other selections but not deleted documents', async ({ page }) => {
+  await workspace(page, 'Admin');
+  await page.setViewportSize({ width: 375, height: 812 });
+  const other = { ...document, id: 3, uuid: '12382e19-f5da-4fc5-ba62-09a80a847947', filename: 'Keep.pdf' };
+  await page.addInitScript(documentIds => {
+    sessionStorage.setItem('indoc.research.desk', JSON.stringify({
+      version: 1, owner: '1:Admin', documentIds, scopeMode: 'custom',
+      priorRuns: [{ id: '1', goal: 'Review', answer: 'Done', steps: 1, at: '2026-01-05T12:00:00Z' }],
+    }));
+  }, [uuid, other.uuid]);
+  let attempts = 0;
+  await page.route('**/api/v1/files/list?*', route => route.fulfill({ json: { documents: attempts < 2 ? [document, other] : [other] } }));
+  await page.route('**/api/v1/files/bulk-action?action=delete', route => {
+    attempts++;
+    return attempts === 1 ? route.fulfill({ status: 500, json: { detail: internal } }) : route.fulfill({ json: { deleted: [uuid] } });
+  });
+  await page.goto('/chat');
+  await page.getByRole('button', { name: '2 documents selected' }).click();
+  await page.getByRole('checkbox', { name: other.filename }).uncheck();
+  const remove = async () => {
+    await page.getByRole('button', { name: 'Delete selected (1)' }).click();
+    await page.getByRole('dialog', { name: 'Delete 1 document?' }).getByRole('button', { name: 'Delete' }).click();
+  };
+  await remove();
+  await expect(page.getByText(/Could not confirm deletion/)).toBeVisible();
+  await expect(page.locator('body')).not.toContainText(internal);
+  await expect(page.getByRole('checkbox', { name: document.filename })).toBeChecked();
+  await remove();
+  await expect(page.getByRole('button', { name: 'Use selected (0)' })).toBeDisabled();
+  await page.getByRole('button', { name: 'Cancel' }).click();
+  await page.getByRole('button', { name: '1 document selected' }).click();
+  await expect(page.getByRole('checkbox', { name: other.filename })).toBeChecked();
+  await expect(page.getByRole('checkbox', { name: document.filename })).toHaveCount(0);
 });
 
 test('failed uploads show a recovery action, not server paths or fabricated progress', async ({ page }) => {

@@ -127,6 +127,15 @@ export const api = createApi({
       invalidatesTags: ["Document"],
     }),
 
+    bulkDeleteDocuments: builder.mutation<{ deleted: string[] }, string[]>({
+      query: (ids) => ({
+        url: "/files/bulk-action?action=delete",
+        method: "POST",
+        body: ids,
+      }),
+      invalidatesTags: ["Document"],
+    }),
+
     // Processing queue actions
     retryDocument: builder.mutation<{ ok: boolean }, string>({
       query: (id) => ({
@@ -256,6 +265,7 @@ export const {
   useUploadDocumentMutation,
   useUpdateDocumentMutation,
   useDeleteDocumentMutation,
+  useBulkDeleteDocumentsMutation,
   useSearchDocumentsMutation,
   useFindSimilarDocumentsQuery,
   useGetUsersQuery,

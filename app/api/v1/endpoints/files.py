@@ -1152,9 +1152,17 @@ async def bulk_document_action(
     """
     Perform bulk actions on multiple documents (Manager/Admin only)
 
-    Supported actions: delete, reindex, archive
+    Managers can reindex or archive. Only admins can delete documents.
     """
     from uuid import UUID
+
+    if action == "delete":
+        await require_admin(current_user)
+        if not 1 <= len(document_ids) <= 100:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Select between 1 and 100 documents to delete",
+            )
 
     # Convert string IDs to UUID objects
     try:
@@ -1166,6 +1174,8 @@ async def bulk_document_action(
 
     # Get documents
     query = select(Document).where(Document.uuid.in_(uuid_list))
+    if action == "delete":
+        query = query.where(Document.tenant_id == current_user.tenant_id)
     result = await db.execute(query)
     documents = result.scalars().all()
 
@@ -1187,20 +1197,34 @@ async def bulk_document_action(
             detail="You don't have access to any of these documents",
         )
 
+    actor = {
+        "user_id": current_user.id,
+        "user_email": current_user.email,
+        "user_role": getattr(current_user.role, "value", current_user.role),
+    }
     success_count = 0
     error_count = 0
+    deleted: List[str] = []
 
-    # Perform action
     if action == "delete":
-        for doc in accessible_docs:
-            try:
-                await db.delete(doc)
-                success_count += 1
-            except Exception as e:
-                logger.error(f"Error deleting document {doc.uuid}: {e}")
-                error_count += 1
+        from app.services.atomic_deletion_service import AtomicDeletionService
 
-        # Will be committed by get_db dependency
+        # Each deletion commits independently. A rollback expires ORM objects,
+        # so snapshot the actor and targets before processing the first document.
+        tenant_id = current_user.tenant_id
+        targets = [str(doc.uuid) for doc in accessible_docs]
+        service = AtomicDeletionService(db)
+        for document_id in targets:
+            try:
+                await service.delete_document_atomic(
+                    document_id=document_id, tenant_id=tenant_id, **actor
+                )
+                deleted.append(document_id)
+            except Exception:
+                await db.rollback()
+                logger.exception("Bulk deletion failed for document %s", document_id)
+        success_count = len(deleted)
+        error_count = len(set(uuid_list)) - success_count
 
     elif action == "reindex":
         # Queue reindexing tasks
@@ -1234,9 +1258,7 @@ async def bulk_document_action(
 
     # Log bulk action
     audit_log = AuditLog(
-        user_id=current_user.id,
-        user_email=current_user.email,
-        user_role=getattr(current_user.role, "value", current_user.role),
+        **actor,
         action=f"bulk_{action}",
         resource_type="documents",
         details={
@@ -1256,4 +1278,5 @@ async def bulk_document_action(
         "accessible": len(accessible_docs),
         "success": success_count,
         "errors": error_count,
+        **({"deleted": deleted} if action == "delete" else {}),
     }

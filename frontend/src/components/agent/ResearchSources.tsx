@@ -11,7 +11,7 @@ import {
   TextField,
   Typography,
 } from "@mui/material";
-import { Search } from "@mui/icons-material";
+import { DeleteOutline, Search } from "@mui/icons-material";
 import { useDebounce } from "../../hooks/useDebounce";
 import { useGetDocumentsQuery } from "../../store/api";
 import type { DocumentFile } from "../DocumentsList";
@@ -36,12 +36,14 @@ interface ResearchSourcesProps {
   selection: string[];
   onChange: (ids: string[]) => void;
   onDetails: (doc: DocumentFile) => void;
+  onDelete?: (documents: DocumentFile[]) => void;
 }
 
 export default function ResearchSources({
   selection,
   onChange,
   onDetails,
+  onDelete,
 }: ResearchSourcesProps) {
   const [search, setSearch] = useState("");
   const [fileType, setFileType] = useState("all");
@@ -57,8 +59,11 @@ export default function ResearchSources({
   const documents = availableSources(currentData);
   const shown = new Set(documents.map((doc) => doc.uuid));
   const selected = new Set(selection);
+  // Research selects all sources by default, including rows hidden by a filter.
+  const checkedHere = documents.filter((doc) => selected.has(doc.uuid));
+  const hasHiddenSelection = selected.size > checkedHere.length;
   const allShown =
-    documents.length > 0 && documents.every((doc) => selected.has(doc.uuid));
+    documents.length > 0 && checkedHere.length === documents.length;
   const toggle = (id: string) =>
     onChange(
       selected.has(id)
@@ -179,9 +184,26 @@ export default function ResearchSources({
                   ? "Select shown"
                   : "Select all"}
             </Button>
-            {selection.some((id) => !shown.has(id)) && (
+            {hasHiddenSelection && (
               <Button size="small" onClick={() => onChange([])}>
                 Clear all
+              </Button>
+            )}
+            {onDelete && (
+              <Button
+                size="small"
+                color="error"
+                startIcon={<DeleteOutline />}
+                aria-haspopup="dialog"
+                disabled={
+                  !checkedHere.length || isFetching || search.trim() !== term
+                }
+                onClick={() => onDelete(checkedHere)}
+              >
+                {hasHiddenSelection
+                  ? "Delete selected here"
+                  : "Delete selected"}{" "}
+                ({checkedHere.length})
               </Button>
             )}
           </Stack>

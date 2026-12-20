@@ -1,11 +1,13 @@
 """
 Request timeout middleware
 """
+
+import asyncio
 from typing import Dict
+
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
-from starlette.responses import Response, JSONResponse
-import asyncio
+from starlette.responses import JSONResponse, Response
 
 
 class RequestTimeoutMiddleware(BaseHTTPMiddleware):
@@ -18,6 +20,8 @@ class RequestTimeoutMiddleware(BaseHTTPMiddleware):
             # Chat requests can take longer due to search + LLM generation
             "/api/v1/chat/chat": 180.0,
             "/api/v1/llm": 180.0,
+            # Bulk deletion cleans up storage and search indexes per document.
+            "/api/v1/files/bulk-action": 180.0,
             # Research Desk: multi-step ReAct over a local 32B model. BaseHTTPMiddleware
             # buffers the SSE body, so the whole run must fit this budget.
             "/api/v1/agent": 600.0,
@@ -47,5 +51,3 @@ class RequestTimeoutMiddleware(BaseHTTPMiddleware):
             if prefix != "default" and path.startswith(prefix):
                 return float(to)
         return float(self.path_timeouts.get("default", 10.0))
-
-

@@ -8,6 +8,7 @@ from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import ANY, AsyncMock, MagicMock, Mock, patch
+from uuid import uuid4
 
 import httpx
 from fastapi import FastAPI, HTTPException, Response, WebSocket, WebSocketDisconnect
@@ -208,13 +209,13 @@ class AdminAccessTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["prometheus_url"], "https://metrics")
         self.assertNotIn("private", json.dumps(result))
 
-    async def test_library_links_previews_and_downloads_follow_document_scope(self):
+    def files_api(self):
         scope = AsyncMock()
         dlp = Mock()
         dlp.DLPPolicy.can_export.return_value = (True, None)
         dlp.DLPPolicy.requires_watermark.return_value = False
         dlp.export_limiter.check_export_limit.return_value = (True, None)
-        api = load_endpoint(
+        return load_endpoint(
             "files",
             {
                 **self.imports,
@@ -236,6 +237,71 @@ class AdminAccessTests(unittest.IsolatedAsyncioTestCase):
                 "sqlalchemy": SimpleNamespace(select=Mock(), func=Mock()),
             },
         )
+
+    async def test_bulk_delete_requires_admin_and_isolates_failures(self):
+        api = self.files_api()
+        app = FastAPI()
+        app.include_router(api.router)
+        user = SimpleNamespace(
+            id=1,
+            email="user@example.test",
+            role=UserRole.MANAGER,
+            tenant_id=uuid4(),
+            is_active=True,
+        )
+        docs = [SimpleNamespace(id=i, uuid=uuid4()) for i in range(4)]
+        ids = [str(doc.uuid) for doc in docs]
+        rows = Mock()
+        rows.scalars.return_value.all.return_value = docs
+        db = Mock(execute=AsyncMock(return_value=rows), rollback=AsyncMock())
+        app.dependency_overrides[self.security.get_current_user] = lambda: user
+        app.dependency_overrides[no_db] = lambda: db
+        api.get_effective_document_ids.return_value = {0, 1, 2}
+        delete = AsyncMock(side_effect=[None, RuntimeError("private"), None])
+        service = Mock(return_value=SimpleNamespace(delete_document_atomic=delete))
+        endpoint = "/bulk-action?action=delete"
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            response = await client.post(endpoint, json=ids)
+            self.assertEqual(response.status_code, 403)
+            user.role = UserRole.ADMIN
+            for invalid in ([], [ids[0], "bad-id"], [ids[0]] * 101):
+                response = await client.post(endpoint, json=invalid)
+                self.assertEqual(response.status_code, 400)
+            db.execute.assert_not_awaited()
+            with patch.dict(
+                sys.modules,
+                {
+                    "app.services.atomic_deletion_service": SimpleNamespace(
+                        AtomicDeletionService=service
+                    )
+                },
+            ), self.assertLogs(api.logger, level="ERROR"):
+                response = await client.post(endpoint, json=ids)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn("private", response.text)
+        result = response.json()
+        self.assertEqual(result["deleted"], [ids[0], ids[2]])
+        self.assertEqual((result["success"], result["errors"]), (2, 2))
+        self.assertEqual(
+            [call.kwargs["document_id"] for call in delete.await_args_list], ids[:3]
+        )
+        delete.assert_awaited_with(
+            document_id=ids[2],
+            tenant_id=user.tenant_id,
+            user_id=user.id,
+            user_email=user.email,
+            user_role="Admin",
+        )
+        db.rollback.assert_awaited_once()
+        db.delete.assert_not_called()
+        self.assertEqual(api.AuditLog.call_args.kwargs["action"], "bulk_delete")
+
+    async def test_library_links_previews_and_downloads_follow_document_scope(self):
+        api = self.files_api()
+        scope = api.get_effective_document_ids
         doc = SimpleNamespace(
             id=2,
             uuid="test-file",
